@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import datetime
 import json
 import shutil
 import subprocess
@@ -15,6 +16,32 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check-update-signing-policy.py"
 OLD_KEY = "Uirza74DhxMIoj54D/XkTymObvX/SpZiG1l1g+6BADE="
 NEW_KEY = "/OXegyjt64MgpTdxla2NvQvUWHf8F8IJoyPyiax5A7k="
+
+
+def utc(days):
+    """A UTC time `days` from now, in the policy's form."""
+    moment = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def bridge(**fields):
+    return {
+        "activeManifestSigningPublicKeyBase64": OLD_KEY,
+        "bridgeReleaseVersion": "0.11.1",
+        "pendingManifestSigningPublicKeyBase64": NEW_KEY,
+        "pendingSignerPromotionNotBefore": utc(14),
+        "previousTrustedManifestSigningPublicKeysBase64": [],
+        **fields,
+    }
+
+
+def promoted(**fields):
+    return {
+        "activeManifestSigningPublicKeyBase64": NEW_KEY,
+        "bridgeReleaseVersion": "0.11.1",
+        "previousTrustedManifestSigningPublicKeysBase64": [OLD_KEY],
+        **fields,
+    }
 
 
 class TestUpdateSigningPolicy(unittest.TestCase):
@@ -68,12 +95,7 @@ class TestUpdateSigningPolicy(unittest.TestCase):
         result = self.run_checker(
             "0.11.1",
             [OLD_KEY, NEW_KEY],
-            {
-                "activeManifestSigningPublicKeyBase64": OLD_KEY,
-                "bridgeReleaseVersion": "0.11.1",
-                "pendingManifestSigningPublicKeyBase64": NEW_KEY,
-                "previousTrustedManifestSigningPublicKeysBase64": [],
-            },
+            bridge(),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -131,6 +153,66 @@ class TestUpdateSigningPolicy(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match active + transitional policy keys", result.stderr)
+
+
+class TestPromotionDates(unittest.TestCase):
+    run_checker = TestUpdateSigningPolicy.run_checker
+
+    def assert_refused(self, policy, text):
+        result = self.run_checker("0.11.1", [OLD_KEY, NEW_KEY], policy)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(text, result.stderr)
+
+    def assert_passes(self, policy):
+        result = self.run_checker("0.11.1", [OLD_KEY, NEW_KEY], policy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_tracked_policy_passes(self):
+        result = subprocess.run(["python3", str(CHECKER)], check=False, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_bridge_needs_a_not_before(self):
+        policy = bridge()
+        del policy["pendingSignerPromotionNotBefore"]
+        self.assert_refused(policy, "a pending update key needs pendingSignerPromotionNotBefore")
+
+    def test_a_bridge_keeping_the_previous_rotation_s_promotion_time_passes(self):
+        self.assert_passes(bridge(signerPromotedAt=utc(-200)))
+
+    def test_a_not_before_that_is_not_a_utc_time_is_refused(self):
+        later = utc(14)
+        for value in (later[:10], later.replace("Z", "+00:00"), later.replace(".000Z", ""), later[:5] + "13" + later[7:], 1):
+            with self.subTest(value):
+                self.assert_refused(bridge(pendingSignerPromotionNotBefore=value), "pendingSignerPromotionNotBefore")
+        self.assert_passes(bridge(pendingSignerPromotionNotBefore=utc(14).replace(".000Z", "Z")))
+
+    def test_a_promotion_at_or_after_its_not_before_passes(self):
+        not_before = utc(-30)
+        self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=utc(-29)))
+        self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=not_before))
+
+    def test_a_promotion_before_its_not_before_is_refused(self):
+        self.assert_refused(promoted(pendingSignerPromotionNotBefore=utc(-10), signerPromotedAt=utc(-11)),
+                            "before its not-before")
+
+    def test_an_early_promotion_with_its_record_passes(self):
+        not_before = utc(-10)
+        self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=utc(-11),
+                                    earlySignerPromotion={"notBefore": not_before}))
+
+    def test_an_early_promotion_with_another_rotation_s_record_is_refused(self):
+        for early in ({"notBefore": utc(-200)}, {}, utc(-10), None):
+            with self.subTest(early):
+                self.assert_refused(promoted(pendingSignerPromotionNotBefore=utc(-10), signerPromotedAt=utc(-11),
+                                             earlySignerPromotion=early), "no earlySignerPromotion record names")
+
+    def test_a_promoted_policy_keeping_its_not_before_needs_its_promotion_time(self):
+        self.assert_refused(promoted(pendingSignerPromotionNotBefore=utc(-10)), "signerPromotedAt must be a UTC time")
+        self.assert_refused(promoted(pendingSignerPromotionNotBefore=utc(-10), signerPromotedAt=utc(-9)[:10]),
+                            "signerPromotedAt must be a UTC time")
+
+    def test_a_promoted_policy_without_a_not_before_is_not_dated(self):
+        self.assert_passes(promoted(signerPromotedAt=utc(-1)))
 
 
 if __name__ == "__main__":
