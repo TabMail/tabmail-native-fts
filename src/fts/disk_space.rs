@@ -158,24 +158,37 @@ mod tests {
     fn test_sqlite_s_temporary_folder_is_found_in_sqlite_s_order() {
         use std::os::unix::fs::PermissionsExt;
 
+        use nix::unistd::{access, AccessFlags};
+
         let root = std::env::temp_dir().join(format!("tabmail-sqlite-temp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (first, second, read_only, file) = (root.join("first"), root.join("second"), root.join("read-only"), root.join("file"));
-        for dir in [&first, &second, &read_only] {
+        let (first, second, read_only, unsearchable, file) =
+            (root.join("first"), root.join("second"), root.join("read-only"), root.join("unsearchable"), root.join("file"));
+        for dir in [&first, &second, &read_only, &unsearchable] {
             std::fs::create_dir_all(dir).unwrap();
         }
+        // A file anyone may write and run: only its not being a folder passes it over.
         std::fs::write(&file, b"").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&unsearchable, std::fs::Permissions::from_mode(0o666)).unwrap();
+        // A user the modes do not bind (root) may write and search both folders.
+        let modes_bind = access(read_only.as_path(), AccessFlags::W_OK).is_err();
         let from = |sqlite_tmpdir: Option<&PathBuf>, tmpdir: Option<&PathBuf>| sqlite_temp_dir_from([sqlite_tmpdir.map(|d| d.into()), tmpdir.map(|d| d.into())]);
 
         assert_eq!(from(Some(&first), Some(&second)), Some(first.clone()), "SQLITE_TMPDIR before TMPDIR");
         assert_eq!(from(None, Some(&second)), Some(second.clone()));
         assert_eq!(from(Some(&root.join("missing")), Some(&second)), Some(second.clone()), "a folder that is not there is passed over");
         assert_eq!(from(Some(&file), Some(&second)), Some(second.clone()), "a file is passed over");
-        assert_eq!(from(Some(&read_only), Some(&second)), Some(second.clone()), "a folder this user cannot write is passed over");
+        if modes_bind {
+            assert_eq!(from(Some(&read_only), Some(&second)), Some(second.clone()), "a folder this user cannot write is passed over");
+            assert_eq!(from(Some(&unsearchable), Some(&second)), Some(second.clone()), "a folder this user cannot search is passed over");
+        }
         // With neither set, /var/tmp, which macOS and Linux both have for every user.
         assert_eq!(from(None, None), Some(PathBuf::from("/var/tmp")));
-        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [&read_only, &unsearchable] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

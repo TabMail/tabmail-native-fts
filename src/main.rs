@@ -781,7 +781,8 @@ impl IdleWork {
     /// shard's space goes back too). True while there is more to do. Nothing to convert, trim or
     /// compact in a failed clear's stand-in; the next request reopens it. `email_db_path` is the
     /// writer's own `fts.db` path, whose volumes the email index's conversion checks for room: the
-    /// connection's path would be missing for a folder name that is not UTF-8.
+    /// connection's path would be missing for a folder name that is not UTF-8 (Linux folder names
+    /// are bytes; such a folder is reached through a symlink, for one).
     fn step(&mut self, email_conn: &mut Connection, email_db_path: &Path, memory_conn: &mut Connection) -> bool {
         let gone = &self.client_gone;
         (!is_stand_in(email_conn)
@@ -2778,6 +2779,37 @@ mod tests {
         assert_eq!(pragma(&email, "auto_vacuum"), 2, "the reopened index is converted");
         drop(email);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_an_idle_email_index_in_a_folder_whose_name_is_not_utf8_still_converts() {
+        // Linux folder names are bytes. A profile folder whose name is not UTF-8 (reached through a
+        // symlink, for one) is still a valid profile, and its index converts like any other.
+        use std::os::unix::ffi::OsStrExt;
+
+        let (profile, _, email, _) = crate::fts::db::tests::older_email_index("not-utf8", 60);
+        drop(email);
+        let mut name = format!("tabmail-not-utf8-{}-", std::process::id()).into_bytes();
+        name.push(0xff);
+        let renamed = profile.with_file_name(std::ffi::OsStr::from_bytes(&name));
+        let _ = std::fs::remove_dir_all(&renamed);
+        std::fs::rename(&profile, &renamed).unwrap();
+        let (path, mut email, _) = crate::fts::db::open_or_create_db(&renamed).unwrap();
+        assert!(email.path().is_none(), "the connection cannot name a path that is not UTF-8");
+        assert_eq!(pragma(&email, "auto_vacuum"), 0);
+        let mut memory = Connection::open_in_memory().unwrap();
+        let mut idle = IdleWork::new();
+
+        let mut steps = 0;
+        while idle.step(&mut email, &path, &mut memory) {
+            steps += 1;
+            assert!(steps < 100, "idle work must finish");
+        }
+        assert!(!idle.email_compaction_stopped, "the disk check reads the writer's own path");
+        assert_eq!(pragma(&email, "auto_vacuum"), 2, "converted");
+        drop(email);
+        std::fs::remove_dir_all(&renamed).unwrap();
     }
 
     #[test]

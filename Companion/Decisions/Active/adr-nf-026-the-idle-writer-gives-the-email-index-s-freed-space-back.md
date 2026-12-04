@@ -43,7 +43,7 @@ its databases from 1.11.8 (ADR-IOS-121).
    `cfg_aliases` are new. nix is chosen over our own `statvfs` call because it is already in the
    lockfile (and so in `cargo audit`) and its safe wrappers avoid new unsafe libc code. The writer
    passes its own `fts.db` path, not the connection's, which is missing for a folder name that is
-   not UTF-8. No room: nothing is done and a later idle moment asks again (logged). A check that
+   not UTF-8 (Linux folder names are bytes; such a folder is reached through a symlink, for one). No room: nothing is done and a later idle moment asks again (logged). A check that
    fails is an error, which stops compaction until the next start.
 5. **The conversion stops once the client has closed the helper** (#75), as the memory's does:
    the step runs under `stopped_once_client_gone`, the VACUUM rolls back, and the next start
