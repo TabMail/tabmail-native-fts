@@ -460,11 +460,11 @@ pub(crate) fn compact_step(
 /// (`config::sqlite::COMPACT_*`).
 ///
 /// An older index (`auto_vacuum = NONE`, every index before #83) is converted at the first idle
-/// moment whatever its free share, once `room` answers true for its used bytes
-/// (`room_to_convert_email` in the writer). Removing mail frees few pages until FTS5 merges the
-/// segments it is in, and sqlite-vec only marks a removed vector's slot (15% of the messages
-/// removed left 1.6% of a 4.6 GB index free, 2026-12-04), so a free-share condition would leave
-/// most indexes unconverted. The conversion takes about 17 s per GB used (warm cache), once per
+/// moment whatever its free share, once `room` answers true for its used bytes (the writer asks
+/// `disk_space::room_to_convert` with its own `fts.db` path). Removing mail frees few pages until
+/// FTS5 merges the segments it is in, and sqlite-vec only marks a removed vector's slot (15% of the
+/// messages removed left 1.6% of a 4.6 GB index free, 2026-12-04), so a free-share condition would
+/// leave most indexes unconverted. The conversion takes about 17 s per GB used (warm cache), once per
 /// index: over about 3.6 GB a request waits past the client's 60 s timeout (owner-accepted
 /// 2026-11-27).
 pub fn compact_email_step(conn: &Connection, started: bool, room: &dyn Fn(i64) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
@@ -476,12 +476,6 @@ pub fn compact_email_step(conn: &Connection, started: bool, room: &dyn Fn(i64) -
         config::sqlite::COMPACT_STEP_PAGES,
         Conversion::WhenRoom(room),
     )
-}
-
-/// `disk_space::room_to_convert` for the email index `conn` writes.
-pub fn room_to_convert_email(conn: &Connection, used_bytes: i64) -> anyhow::Result<bool> {
-    let path = conn.path().filter(|path| !path.is_empty()).context("the email index has no file")?;
-    super::disk_space::room_to_convert(Path::new(path), used_bytes)
 }
 
 pub fn init_database(conn: &Connection) -> anyhow::Result<()> {
@@ -6928,23 +6922,17 @@ pub(crate) mod tests {
         assert!(crate::fts::memory_db::tests::every_row(&conn) == rows);
         assert_eq!(email_files_size(&path), size);
         // The writer's check: no disk has room for an index this large, and any has room for none.
-        assert!(!room_to_convert_email(&conn, i64::MAX / 100).unwrap());
-        assert!(room_to_convert_email(&conn, 0).unwrap());
+        assert!(!crate::fts::disk_space::room_to_convert(&path, i64::MAX / 100).unwrap());
+        assert!(crate::fts::disk_space::room_to_convert(&path, 0).unwrap());
         // A disk check that fails is an error, not room.
         assert!(compact_email_step(&conn, false, &|_| anyhow::bail!("no disk")).is_err());
         assert_eq!(pragma(&conn, "auto_vacuum"), 0);
         // A later idle moment with room converts it.
-        compact_email_until_done(&conn, &|used| room_to_convert_email(&conn, used));
+        compact_email_until_done(&conn, &|used| crate::fts::disk_space::room_to_convert(&path, used));
         assert_eq!(pragma(&conn, "auto_vacuum"), 2);
         assert!(crate::fts::memory_db::tests::every_row(&conn) == rows);
         drop(conn);
         let _ = std::fs::remove_dir_all(&profile);
-    }
-
-    #[test]
-    fn test_the_disk_check_needs_the_email_index_file() {
-        let conn = Connection::open_in_memory().unwrap();
-        assert!(room_to_convert_email(&conn, 0).is_err(), "an index with no file has no volume to check");
     }
 
     #[test]
@@ -6964,6 +6952,11 @@ pub(crate) mod tests {
         assert!(!compact_email_step(&conn, false, &never).unwrap());
         assert_eq!((pragma(&conn, "freelist_count"), pragma(&conn, "page_count")), (free, pages));
 
+        // The email reader, open and reading through the compaction as in the helper, must not
+        // keep the file from getting shorter: on Windows a file another handle maps cannot be cut
+        // shorter, and SQLite reports that as done (the reader maps none of it there).
+        let reader = open_read_only_connection(&path).unwrap();
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 11700);
         conn.execute_batch("DELETE FROM filler;").unwrap();
         let free = pragma(&conn, "freelist_count");
         assert!(free * 100 >= pragma(&conn, "page_count") * config::sqlite::COMPACT_MIN_FREE_PERCENT);
@@ -6984,6 +6977,8 @@ pub(crate) mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), (pragma(&conn, "page_count") * pragma(&conn, "page_size")) as u64);
         assert_eq!(email_wal_size(&path), 0, "the log is cut");
         assert!(email_files_size(&path) <= peak - free as u64 * pragma(&conn, "page_size") as u64);
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "the reader reads the shorter file");
+        drop(reader);
         drop(conn);
         let _ = std::fs::remove_dir_all(&profile);
     }

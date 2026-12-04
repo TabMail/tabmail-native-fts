@@ -36,9 +36,15 @@ its databases from 1.11.8 (ADR-IOS-121).
    times the index's used size free (`CONVERT_FREE_SPACE_TENTHS`). The temporary folder is found
    as the bundled SQLite finds it (`SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp`, the
    working folder; `GetTempPathW` on Windows). Free space is read with `statvfs` (nix) on Unix and
-   `GetDiskFreeSpaceExW` (windows-sys) on Windows: both crates were already in the build with
-   those features on, so no crate is added. No room: nothing is done and a later idle moment asks
-   again (logged). A check that fails is an error, which stops compaction until the next start.
+   `GetDiskFreeSpaceExW` (windows-sys) on Windows, its folder ending in a backslash, which the
+   call requires for a UNC folder (a redirected AppData). windows-sys with that feature was
+   already in the Windows build, and nix with `fs` in the macOS build (through zip, which takes it
+   on macOS and the BSDs only), so neither adds a crate there; on Linux nix and its build helper
+   `cfg_aliases` are new. nix is chosen over our own `statvfs` call because it is already in the
+   lockfile (and so in `cargo audit`) and its safe wrappers avoid new unsafe libc code. The writer
+   passes its own `fts.db` path, not the connection's, which is missing for a folder name that is
+   not UTF-8. No room: nothing is done and a later idle moment asks again (logged). A check that
+   fails is an error, which stops compaction until the next start.
 5. **The conversion stops once the client has closed the helper** (#75), as the memory's does:
    the step runs under `stopped_once_client_gone`, the VACUUM rolls back, and the next start
    converts.
