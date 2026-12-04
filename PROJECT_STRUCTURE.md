@@ -45,6 +45,7 @@ tabmail-native-fts/
 │   ├── fts/                     # Full-text search
 │   │   ├── mod.rs               # Module exports
 │   │   ├── db.rs                # SQLite FTS5 + exact folder-membership operations
+│   │   ├── disk_space.rs        # Free disk space (statvfs / GetDiskFreeSpaceExW) and SQLite's temp folder, for the email index's one-time conversion (ADR-NF-026)
 │   │   ├── memory_db.rs         # In-memory index
 │   │   ├── query.rs             # Query parsing & expansion
 │   │   ├── hybrid.rs            # Hybrid search (lexical + semantic)

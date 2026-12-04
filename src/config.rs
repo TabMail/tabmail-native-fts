@@ -71,6 +71,11 @@ pub mod sqlite {
     pub const PRAGMA_BUSY_TIMEOUT_MS: i64 = 2000;
     pub const PRAGMA_CACHE_SIZE_KIB_NEG: i64 = -64000;
     pub const PRAGMA_MMAP_SIZE_BYTES: i64 = 268_435_456;
+    /// The email reader's mapping. None on Windows: a file that another handle maps cannot be cut
+    /// shorter there, and SQLite's `winTruncate` reports that as done, so a mapping reader would
+    /// keep `fts.db` at its peak after the writer gives pages back (#83, as the memory reader,
+    /// ADR-NF-021). Elsewhere the writer's mapping.
+    pub const EMAIL_READER_MMAP_SIZE_BYTES: i64 = if cfg!(windows) { 0 } else { PRAGMA_MMAP_SIZE_BYTES };
     /// The email database's write-ahead log: checkpoint once it holds 1000 pages (SQLite's default;
     /// 200,000 let it reach about 800 MB, measured no faster for a full index, #55), and cut it
     /// back to this many bytes when it starts again.
@@ -82,6 +87,18 @@ pub mod sqlite {
     /// spends about four per row, so about 250 of sqlite-vec's 1.5 MB vector chunks are copied
     /// between checks, and a chunk table under about 250 rows is copied with no check at all.
     pub const IDLE_STOP_CHECK_INSTRUCTIONS: i32 = 1000;
+    /// The email index gives free pages back to the disk while the writer is idle (#83), as the
+    /// memory database does (`config::memory`): once at least this share of the file is free (fewer
+    /// are left to later writes, which reuse them), then until none is, this many pages per step,
+    /// so a request waits for at most one step.
+    pub const COMPACT_MIN_FREE_PERCENT: i64 = 10;
+    pub const COMPACT_STEP_PAGES: i64 = 2048;
+    /// An older email index (`auto_vacuum` NONE) is converted by one VACUUM only when the
+    /// profile's volume and the temporary folder's volume each have this many tenths of its used
+    /// size free; otherwise a later idle moment tries again. The VACUUM writes a copy of what is used
+    /// to the temporary folder and then about as much to the log: measured peak 1.96 times the used
+    /// size (4.61 GB used, 2026-12-04).
+    pub const CONVERT_FREE_SPACE_TENTHS: u64 = 23;
 
     pub const FTS_PREFIXES: &str = "2 3 4";
     /// No tokenchars (ADR-024): unicode61 treats ALL non-alphanumeric characters

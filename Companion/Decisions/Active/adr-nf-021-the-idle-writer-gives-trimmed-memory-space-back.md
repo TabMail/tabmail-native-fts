@@ -100,3 +100,10 @@ gaps from removed rows. A SQLite upgrade that changed this fails that test.
   and a test pins.
 - **Converting only new and cleared memories**: an existing over-limit memory would keep its peak
   size until cleared (owner chose to convert).
+
+## Amendment 2026-12-04 (#83, ADR-NF-026)
+
+The email index now gives its freed space back the same way, through shared code:
+`open_memory_file` became `db::open_writer_file` and the body of `compact_memory_step` became
+`db::compact_step`, which `compact_memory_step` calls with the memory's numbers and its 10%
+condition for the conversion. The memory's behaviour is unchanged.

@@ -40,6 +40,15 @@ safetensors = "0.5"
 # Already a dependency of tokenizers (no new crate); its category tables add about 20 KB.
 unicode_categories = "0.1.1"
 
+# Free disk space before the email index's one-time conversion (#83): statvfs on Unix,
+# GetDiskFreeSpaceExW on Windows. Both are already in the build (through zip and other crates) with
+# these features on, so they add no new crate.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 assert_cmd = "2.0.16"
 predicates = "3.1.2"
