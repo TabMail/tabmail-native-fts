@@ -2,7 +2,7 @@
 
 > **Directory tree, entry points, and sub-component map.** Update when the structure changes.
 
-**Last updated:** 2026-08-22
+**Last updated:** 2026-12-04
 
 ---
 
@@ -28,9 +28,14 @@ tabmail-native-fts/
 ├── THIRD_PARTY_NOTICES.txt      # Generated notices + license texts; ships with every form (ADR-NF-024)
 ├── about.toml / about.hbs       # cargo-about config (targets, clarifications) and template for it
 │
+├── .github/workflows/
+│   └── build-unsigned.yml       # Release tag -> unsigned, attested binaries on a pre-release (ADR-NF-027)
+│
 ├── scripts/
 │   ├── generate-third-party-notices.sh  # Regenerate THIRD_PARTY_NOTICES.txt (pinned cargo-about)
-│   └── check-third-party-notices.py     # Fails on a missing crate or a template license text
+│   ├── check-third-party-notices.py     # Fails on a missing crate or a template license text
+│   ├── check-release-tag.py             # Release build gate: vX.Y.Z on main, matching Cargo.toml and HOST_VERSION
+│   └── check-release-artifacts.py       # Release build gate: exactly the built files, by each job's SHA-256
 │
 ├── src/
 │   ├── main.rs                  # Entry point: native messaging loop, thread dispatch
