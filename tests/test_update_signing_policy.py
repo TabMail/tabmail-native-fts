@@ -162,6 +162,9 @@ class TestPromotionDates(unittest.TestCase):
         result = self.run_checker("0.11.1", [OLD_KEY, NEW_KEY], policy)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(text, result.stderr)
+        # One ERROR line, never an uncaught exception.
+        self.assertTrue(result.stderr.startswith("ERROR: "), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def assert_passes(self, policy):
         result = self.run_checker("0.11.1", [OLD_KEY, NEW_KEY], policy)
@@ -179,17 +182,44 @@ class TestPromotionDates(unittest.TestCase):
     def test_a_bridge_keeping_the_previous_rotation_s_promotion_time_passes(self):
         self.assert_passes(bridge(signerPromotedAt=utc(-200)))
 
+    def test_a_bridge_keeping_the_previous_rotation_s_not_before_is_refused(self):
+        # After an on-time promotion the kept date is at or before signerPromotedAt.
+        for not_before in (utc(-201), utc(-200)):
+            with self.subTest(not_before):
+                self.assert_refused(bridge(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=utc(-200)),
+                                    "is not later than the previous promotion")
+        # The same instant in the other written form.
+        self.assert_refused(bridge(pendingSignerPromotionNotBefore=utc(-200).replace(".000Z", "Z"),
+                                   signerPromotedAt=utc(-200)), "is not later than the previous promotion")
+        self.assert_passes(bridge(pendingSignerPromotionNotBefore=utc(14), signerPromotedAt=utc(-200)))
+        self.assert_refused(bridge(signerPromotedAt=utc(-200)[:10]), "signerPromotedAt must be a UTC time")
+
+    def test_a_bridge_keeping_an_early_promotion_s_not_before_is_refused(self):
+        # After an early promotion the kept date is later than signerPromotedAt, and the record names it.
+        stale = utc(-190)
+        for named in (stale, stale.replace(".000Z", "Z")):
+            with self.subTest(named):
+                self.assert_refused(bridge(pendingSignerPromotionNotBefore=stale, signerPromotedAt=utc(-200),
+                                           earlySignerPromotion={"notBefore": named}), "named by its earlySignerPromotion")
+        self.assert_passes(bridge(signerPromotedAt=utc(-200), earlySignerPromotion={"notBefore": stale}))
+        self.assert_refused(bridge(earlySignerPromotion={"notBefore": "soon"}), "earlySignerPromotion.notBefore must be")
+
     def test_a_not_before_that_is_not_a_utc_time_is_refused(self):
         later = utc(14)
-        for value in (later[:10], later.replace("Z", "+00:00"), later.replace(".000Z", ""), later[:5] + "13" + later[7:], 1):
+        for value in (later[:10], later.replace("Z", "+00:00"), later.replace(".000Z", ""), later + ":00", 1):
             with self.subTest(value):
                 self.assert_refused(bridge(pendingSignerPromotionNotBefore=value), "pendingSignerPromotionNotBefore")
+        self.assert_refused(bridge(pendingSignerPromotionNotBefore=later[:5] + "13" + later[7:]),
+                            "pendingSignerPromotionNotBefore is not a valid time")
         self.assert_passes(bridge(pendingSignerPromotionNotBefore=utc(14).replace(".000Z", "Z")))
 
     def test_a_promotion_at_or_after_its_not_before_passes(self):
         not_before = utc(-30)
         self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=utc(-29)))
         self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before, signerPromotedAt=not_before))
+        # The same instant written without and with milliseconds: compared as times, not as text.
+        self.assert_passes(promoted(pendingSignerPromotionNotBefore=not_before.replace(".000Z", "Z"),
+                                    signerPromotedAt=not_before))
 
     def test_a_promotion_before_its_not_before_is_refused(self):
         self.assert_refused(promoted(pendingSignerPromotionNotBefore=utc(-10), signerPromotedAt=utc(-11)),
