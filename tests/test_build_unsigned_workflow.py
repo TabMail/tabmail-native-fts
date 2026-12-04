@@ -38,30 +38,23 @@ ALLOWED_EXPRESSIONS = {
     "needs.build-linux.outputs.sha256",
 }
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-BLOCK_SCALAR = re.compile(r"^(\s*)(- )?[A-Za-z0-9_-]+:\s*[|>][-+]?\s*$")
+# The only keys whose value may hold an expression: env names, `with:` inputs, job outputs and the concurrency
+# group. A run script never may, in any YAML form (`run: |`, `- run:`, `|+`, `|2`, a header comment, a multi-line
+# plain or quoted value), so the rule is checked line by line on the raw text, comment lines included: a `#` line
+# inside a script is script text, and GitHub evaluates any expression in it.
+EXPRESSION_KEYS = ("TAG", "GH_TOKEN", "BUNDLE", "MACOS_SHA256", "WINDOWS_SHA256", "LINUX_SHA256", "sha256", "path",
+                   "subject-path", "group")
+EXPRESSION_LINE = re.compile(rf"\s*(- )?({'|'.join(re.escape(key) for key in EXPRESSION_KEYS)}): \S.*")
 
 
 def lines(text):
-    """The lines, trailing spaces removed, without the YAML comment lines.
+    """The lines, trailing spaces removed, without the comment lines."""
+    return [line.rstrip() for line in text.split("\n") if not line.strip().startswith("#")]
 
-    A line starting with # inside a block scalar (a `run: |` script) is not a YAML comment: GitHub still
-    evaluates any expression in it, so it is kept.
-    """
-    out = []
-    block_indent = None
-    for line in text.split("\n"):
-        line = line.rstrip()
-        indent = len(line) - len(line.lstrip())
-        if block_indent is not None and line.strip() and indent <= block_indent:
-            block_indent = None
-        if block_indent is None and line.strip().startswith("#"):
-            continue
-        out.append(line)
-        if block_indent is None:
-            match = BLOCK_SCALAR.match(line)
-            if match:
-                block_indent = len(match.group(1))
-    return out
+
+def misplaced_expressions(text):
+    """Every raw line holding an expression that is not the value of an allowed key."""
+    return [line for line in text.split("\n") if "${{" in line and not EXPRESSION_LINE.fullmatch(line)]
 
 
 def jobs(all_lines):
@@ -70,7 +63,7 @@ def jobs(all_lines):
     result = {}
     name = None
     for line in all_lines[start + 1:]:
-        match = re.fullmatch(r"  ([a-z-]+):", line)
+        match = re.fullmatch(r"  ([A-Za-z0-9_-]+):", line)
         if match:
             name = match.group(1)
             result[name] = []
@@ -88,31 +81,6 @@ def steps(job_lines):
         elif result and (line.startswith("        ") or not line.strip()):
             result[-1].append(line)
     return result
-
-
-def run_scripts(text_lines):
-    """The text of every `run:` script, single-line or block."""
-    scripts = []
-    index = 0
-    while index < len(text_lines):
-        line = text_lines[index]
-        match = re.match(r"^(\s*)run:\s*(.*)$", line)
-        if not match:
-            index += 1
-            continue
-        indent, rest = len(match.group(1)), match.group(2)
-        if rest in ("|", ">", "|-", ">-"):
-            body = []
-            index += 1
-            while index < len(text_lines) and (not text_lines[index].strip()
-                                                or len(text_lines[index]) - len(text_lines[index].lstrip()) > indent):
-                body.append(text_lines[index])
-                index += 1
-            scripts.append("\n".join(body))
-        else:
-            scripts.append(rest)
-            index += 1
-    return scripts
 
 
 def block_permissions(job_lines):
@@ -153,38 +121,40 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         self.assertIn("permissions: {}", self.lines)
 
     def test_its_expressions_are_only_the_few_it_needs(self):
-        found = {expression.strip() for expression in EXPRESSION.findall(self.body)}
+        # The raw text, comment lines included: an expression in a comment line inside a script is evaluated.
+        found = {expression.strip() for expression in EXPRESSION.findall(self.text)}
         self.assertEqual(found, ALLOWED_EXPRESSIONS)
 
     def test_no_run_script_holds_an_expression(self):
-        scripts = run_scripts(self.lines)
-        self.assertGreaterEqual(len(scripts), 15)
-        for script in scripts:
-            self.assertNotIn("${{", script, script)
+        self.assertEqual(misplaced_expressions(self.text), [])
+        self.assertEqual(sum("${{" in line for line in self.text.split("\n")), 19)
 
-    def test_a_comment_line_inside_a_run_script_is_read(self):
-        fixture = lines("    steps:\n      - name: x\n        run: |\n          set -e\n"
-                        "          # ${{ toJSON(\n          secrets) }}\n"
-                        "      # a YAML comment ${{ secrets.X }}\n      - name: y\n        run: echo y\n")
-        scripts = run_scripts(fixture)
-        self.assertEqual(len(scripts), 2)
-        self.assertIn("${{", scripts[0])
-        self.assertEqual(EXPRESSION.findall("\n".join(fixture)), [" toJSON(\n          secrets) "])
+    def test_an_expression_in_any_form_of_run_script_is_found(self):
+        cases = {
+            "a block with a header comment": "        run: | # build\n          # ${{ toJSON(secrets) }}\n",
+            "a `- run:` step": "      - run: echo ${{ needs.build-linux.outputs.sha256 }}\n",
+            "a kept-newline block": "        run: |+\n          echo ${{ github.ref_name }}\n",
+            "an indented block": "        run: |2\n            echo ${{ github.ref_name }}\n",
+            "a multi-line plain value": "        run: echo one\n          ${{ github.ref_name }}\n",
+            "a multi-line quoted value": '        run: "echo one\n          ${{ github.ref_name }}"\n',
+            "an allowed name in the middle of a line": "          echo TAG: ${{ github.ref_name }}\n",
+        }
+        for name, fixture in cases.items():
+            with self.subTest(name):
+                self.assertEqual(len(misplaced_expressions(fixture)), 1, fixture)
+        for allowed in ("          TAG: ${{ github.ref_name }}", "      - path: ${{ runner.temp }}/in",
+                        "  group: build-unsigned-${{ github.ref }}"):
+            self.assertEqual(misplaced_expressions(allowed), [], allowed)
 
     def test_no_step_or_job_runs_on_a_condition_or_continues_on_error(self):
         for line in self.lines:
             self.assertIsNone(re.match(r"^\s*(- )?if\s*:", line), line)
         self.assertNotIn("continue-on-error", self.body)
 
-    def test_the_run_script_reader_sees_an_inline_expression(self):
-        fixture = lines("    steps:\n      - name: x\n        run: |\n          echo ${{ needs.a.outputs.b }}\n"
-                        "      - name: y\n        run: echo ${{ github.token }}\n")
-        scripts = run_scripts(fixture)
-        self.assertEqual(len(scripts), 2)
-        self.assertTrue(all("${{" in script for script in scripts))
-
     def test_the_jobs_are_the_tag_check_three_builds_and_the_attest_job(self):
         self.assertEqual(set(self.jobs), set(RUNNER_LABELS))
+        # Every job has its own permissions block, so no job hides inside the one above it.
+        self.assertEqual(sum(line == "    permissions:" for line in self.lines), len(RUNNER_LABELS))
 
     def test_every_job_runs_on_its_exact_runner_label(self):
         for name, label in RUNNER_LABELS.items():
@@ -224,8 +194,9 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
             self.assertTrue(builds, name)
             for build in builds:
                 self.assertIn("--release --locked", build, name)
-            self.assertIn("scripts/check-update-signing-policy.py", text, name)
-            self.assertIn("scripts/check-third-party-notices.py .", text, name)
+            python = "python" if name == "build-windows" else "python3"
+            self.assertIn(f"        run: {python} -I scripts/check-update-signing-policy.py", self.jobs[name], name)
+            self.assertIn(f"        run: {python} -I scripts/check-third-party-notices.py .", self.jobs[name], name)
 
     def test_the_macos_build_keeps_the_home_folder_out_and_both_slices_in(self):
         text = "\n".join(self.jobs["build-macos"])
@@ -268,7 +239,12 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         self.assertLess(max(names.index(step[0]) for step in downloads), check)
         self.assertLess(check, attest)
         check_text = "\n".join(attest_steps[check])
-        self.assertIn("python3 -I scripts/check-release-artifacts.py", check_text)
+        self.assertTrue(check_text.rstrip().endswith(
+            '        run: |\n'
+            '          python3 -I scripts/check-release-artifacts.py "$RUNNER_TEMP/in" \\\n'
+            '            fts_helper-macos-universal "$MACOS_SHA256" \\\n'
+            '            fts_helper-windows-x86_64.exe "$WINDOWS_SHA256" \\\n'
+            '            fts_helper-linux-x86_64 "$LINUX_SHA256"'), check_text)
         for job in BUILD_JOBS:
             self.assertIn(f"${{{{ needs.{job}.outputs.sha256 }}}}", check_text)
 
