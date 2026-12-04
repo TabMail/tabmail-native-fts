@@ -6799,6 +6799,11 @@ pub(crate) mod tests {
     /// messages, each with its own vector, then every third removed, so the rowids have gaps and
     /// a few pages are free.
     pub(crate) fn older_email_index(name: &str, n: usize) -> (PathBuf, PathBuf, Connection, HashSet<i32>) {
+        older_email_index_removing_every(name, n, 3)
+    }
+
+    /// `older_email_index` with every `removed_every`th message removed.
+    fn older_email_index_removing_every(name: &str, n: usize, removed_every: usize) -> (PathBuf, PathBuf, Connection, HashSet<i32>) {
         crate::fts::memory_db::tests::register_vec();
         let profile = std::env::temp_dir().join(format!("tabmail-fts-older-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profile);
@@ -6818,8 +6823,8 @@ pub(crate) mod tests {
             let vector: Vec<f32> = (0..config::embedding::EMBEDDING_DIMS).map(|j| ((i * 7 + j * 3) % 29) as f32 + 1.0).collect();
             conn.execute("INSERT INTO messages_vec (rowid, embedding) VALUES (?1, ?2)", params![id, f32_vec_to_blob(&vector)]).unwrap();
         }
-        let every_third: Vec<Value> = (0..n).step_by(3).map(|i| serde_json::json!(format!("acc:/INBOX:{i}"))).collect();
-        remove_batch(&mut conn, &every_third).unwrap();
+        let removed: Vec<Value> = (0..n).step_by(removed_every).map(|i| serde_json::json!(format!("acc:/INBOX:{i}"))).collect();
+        remove_batch(&mut conn, &removed).unwrap();
         (profile, path, conn, known_years)
     }
 
@@ -6873,9 +6878,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_an_older_email_index_converts_once_whatever_its_free_share_keeping_every_row_and_rowid() {
-        let (profile, path, conn, known_years) = older_email_index("convert", 600);
+        // A tenth of the messages removed: some pages free, but below the share the memory waits for.
+        let (profile, path, conn, known_years) = older_email_index_removing_every("convert", 600, 10);
         let (free, pages) = (pragma(&conn, "freelist_count"), pragma(&conn, "page_count"));
-        assert!(free * 100 < pages * config::sqlite::COMPACT_MIN_FREE_PERCENT, "{free} free of {pages}: below the share, as removed mail leaves it");
+        assert!(free > 0 && free * 100 < pages * config::sqlite::COMPACT_MIN_FREE_PERCENT, "{free} free of {pages}: below the share, as removed mail leaves it");
         let rows = crate::fts::memory_db::tests::every_row(&conn);
         let results = email_found(&conn, &known_years);
         assert!(!results.0.is_empty() && !results.1.is_empty());
