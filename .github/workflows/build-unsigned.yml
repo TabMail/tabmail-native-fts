@@ -14,7 +14,8 @@
 # - started only by pushing a tag; the tag must be vX.Y.Z on main, matching Cargo.toml and HOST_VERSION;
 # - no secrets, no environment, no cache; every action pinned to a full commit SHA;
 # - exact runner labels and the exact Rust toolchain; the run stops if either differs;
-# - no ${{ }} inside a run script: values reach scripts only through env.
+# - no expression inside a run script, comment lines included: values reach scripts only through env;
+# - no step or job condition and no continue-on-error, so every check stops the run.
 
 name: Build unsigned release
 
@@ -168,7 +169,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sum="$(sha256sum "$RUNNER_TEMP/out/fts_helper-windows-x86_64.exe" | cut -d' ' -f1)"
+          # From stdin: Git Bash keeps RUNNER_TEMP as a Windows path, and sha256sum marks a name holding a
+          # backslash by putting a backslash before the hash.
+          sum="$(sha256sum < "$RUNNER_TEMP/out/fts_helper-windows-x86_64.exe" | cut -d' ' -f1)"
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
 
       - name: Hand the binary on
@@ -224,7 +227,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sum="$(sha256sum "$RUNNER_TEMP/out/fts_helper-linux-x86_64" | cut -d' ' -f1)"
+          sum="$(sha256sum < "$RUNNER_TEMP/out/fts_helper-linux-x86_64" | cut -d' ' -f1)"
           echo "sha256=$sum" >> "$GITHUB_OUTPUT"
 
       - name: Hand the binary on

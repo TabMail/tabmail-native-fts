@@ -37,17 +37,30 @@ ALLOWED_EXPRESSIONS = {
     "needs.build-windows.outputs.sha256",
     "needs.build-linux.outputs.sha256",
 }
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+BLOCK_SCALAR = re.compile(r"^(\s*)(- )?[A-Za-z0-9_-]+:\s*[|>][-+]?\s*$")
 
 
 def lines(text):
-    """The lines that are not comments, trailing spaces removed."""
+    """The lines, trailing spaces removed, without the YAML comment lines.
+
+    A line starting with # inside a block scalar (a `run: |` script) is not a YAML comment: GitHub still
+    evaluates any expression in it, so it is kept.
+    """
     out = []
+    block_indent = None
     for line in text.split("\n"):
         line = line.rstrip()
-        if line.strip().startswith("#"):
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None and line.strip() and indent <= block_indent:
+            block_indent = None
+        if block_indent is None and line.strip().startswith("#"):
             continue
         out.append(line)
+        if block_indent is None:
+            match = BLOCK_SCALAR.match(line)
+            if match:
+                block_indent = len(match.group(1))
     return out
 
 
@@ -149,6 +162,20 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         for script in scripts:
             self.assertNotIn("${{", script, script)
 
+    def test_a_comment_line_inside_a_run_script_is_read(self):
+        fixture = lines("    steps:\n      - name: x\n        run: |\n          set -e\n"
+                        "          # ${{ toJSON(\n          secrets) }}\n"
+                        "      # a YAML comment ${{ secrets.X }}\n      - name: y\n        run: echo y\n")
+        scripts = run_scripts(fixture)
+        self.assertEqual(len(scripts), 2)
+        self.assertIn("${{", scripts[0])
+        self.assertEqual(EXPRESSION.findall("\n".join(fixture)), [" toJSON(\n          secrets) "])
+
+    def test_no_step_or_job_runs_on_a_condition_or_continues_on_error(self):
+        for line in self.lines:
+            self.assertIsNone(re.match(r"^\s*(- )?if\s*:", line), line)
+        self.assertNotIn("continue-on-error", self.body)
+
     def test_the_run_script_reader_sees_an_inline_expression(self):
         fixture = lines("    steps:\n      - name: x\n        run: |\n          echo ${{ needs.a.outputs.b }}\n"
                         "      - name: y\n        run: echo ${{ github.token }}\n")
@@ -182,7 +209,10 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         for name in BUILD_JOBS:
             text = "\n".join(self.jobs[name])
             self.assertIn('rustup toolchain install "$RUST_TOOLCHAIN"', text, name)
-            self.assertIn('[ "$(rustc -V)" = "$RUSTC_VERSION" ] || {', text, name)
+            self.assertIn('          [ "$(rustc -V)" = "$RUSTC_VERSION" ] || {\n'
+                          '            echo "::error::$RUSTC_VERSION is required"\n'
+                          '            exit 1\n'
+                          '          }', text, name)
         self.assertRegex(self.body, r'\n  RUST_TOOLCHAIN: "\d+\.\d+\.\d+"\n')
         self.assertRegex(self.body, r'\n  RUSTC_VERSION: "rustc \d+\.\d+\.\d+ \([0-9a-f]{9} \d{4}-\d{2}-\d{2}\)"\n')
         self.assertIn('  RUSTUP_TOOLCHAIN: "', self.body)
@@ -200,9 +230,14 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
     def test_the_macos_build_keeps_the_home_folder_out_and_both_slices_in(self):
         text = "\n".join(self.jobs["build-macos"])
         self.assertIn('export RUSTFLAGS="--remap-path-prefix=${HOME}=~"', text)
-        self.assertIn('if strings -a "$RUNNER_TEMP/out/fts_helper-macos-universal" | grep -F "$HOME" >/dev/null; then',
-                      text)
-        self.assertIn('[ "$archs" = "arm64 x86_64" ] || {', text)
+        self.assertIn('          if strings -a "$RUNNER_TEMP/out/fts_helper-macos-universal" | grep -F "$HOME" >/dev/null; then\n'
+                      '            echo "::error::the binary still contains the runner\'s home folder"\n'
+                      '            exit 1\n'
+                      '          fi', text)
+        self.assertIn('          [ "$archs" = "arm64 x86_64" ] || {\n'
+                      '            echo "::error::the universal binary does not hold exactly x86_64 and arm64"\n'
+                      '            exit 1\n'
+                      '          }', text)
 
     def test_each_build_job_hands_on_one_binary_and_its_hash(self):
         for name in BUILD_JOBS:
@@ -223,8 +258,11 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         names = [step[0] for step in attest_steps]
         downloads = [step for step in attest_steps if any("actions/download-artifact@" in line for line in step)]
         self.assertEqual(len(downloads), 3)
-        for step in downloads:
-            self.assertTrue(any(re.fullmatch(r"          name: fts_helper-[a-z0-9_.-]+", line) for line in step), step)
+        received = [line.strip() for step in downloads for line in step if line.startswith("          name: ")]
+        handed_on = [line.strip() for job in BUILD_JOBS for line in self.jobs[job] if line.startswith("          name: ")]
+        expected = ["name: fts_helper-macos-universal", "name: fts_helper-windows-x86_64.exe", "name: fts_helper-linux-x86_64"]
+        self.assertEqual(received, expected)
+        self.assertEqual(handed_on, expected)
         check = names.index("      - name: Check the binaries are the ones the build jobs reported")
         attest = names.index("      - name: Attest the binaries and the notices")
         self.assertLess(max(names.index(step[0]) for step in downloads), check)
@@ -234,10 +272,23 @@ class TestBuildUnsignedWorkflow(unittest.TestCase):
         for job in BUILD_JOBS:
             self.assertIn(f"${{{{ needs.{job}.outputs.sha256 }}}}", check_text)
 
+    def test_the_attestation_covers_exactly_the_named_release_files(self):
+        self.assertIn("          subject-path: ${{ runner.temp }}/out/fts_helper-*", self.jobs["attest"])
+        self.assertEqual(self.body.count("subject-path:"), 1)
+
     def test_the_release_is_a_pre_release_of_the_existing_tag_with_unsigned_names(self):
-        text = "\n".join(self.jobs["attest"])
-        self.assertIn("--verify-tag", text)
-        self.assertIn("--prerelease", text)
+        job = [line for line in self.jobs["attest"] if line.strip()]
+        text = "\n".join(job)
+        self.assertTrue(text.endswith(
+            '          gh release create "$TAG" \\\n'
+            '            --repo "$GITHUB_REPOSITORY" \\\n'
+            '            --verify-tag \\\n'
+            '            --prerelease \\\n'
+            '            --title "$TAG" \\\n'
+            '            --notes-file "$RUNNER_TEMP/notes.md" \\\n'
+            '            "$RUNNER_TEMP"/out/*'), text[-600:])
+        self.assertEqual(self.body.count("gh release create"), 1)
+        self.assertNotIn("--latest", self.body)
         for asset in ('fts_helper-$version-macos-universal-unsigned"',
                       'fts_helper-$version-windows-x86_64-unsigned.exe"',
                       'fts_helper-$version-linux-x86_64-unsigned"',

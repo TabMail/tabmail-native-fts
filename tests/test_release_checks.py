@@ -187,6 +187,25 @@ class TestCheckReleaseArtifacts(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, bad)
             self.assertIn("not 64 lowercase hex characters", result.stderr)
 
+    def run_args(self, pairs):
+        args = [sys.executable, "-I", str(ARTIFACT_CHECK), str(self.folder)]
+        for name, digest in pairs:
+            args += [name, digest]
+        return subprocess.run(args, capture_output=True, text=True)
+
+    def test_a_file_named_twice_is_refused(self):
+        pairs = list(self.sums.items()) + [(self.NAMES[0], self.sums[self.NAMES[0]])]
+        result = self.run_args(pairs)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.NAMES[0]} is named twice", result.stderr)
+
+    def test_a_name_that_is_not_a_plain_file_name_is_refused(self):
+        for bad in ("", ".", "..", "sub/fts_helper", "sub\\fts_helper", f"../{self.folder.name}/{self.NAMES[0]}"):
+            pairs = list(self.sums.items()) + [(bad, "0" * 64)]
+            result = self.run_args(pairs)
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn("is not a plain file name", result.stderr, bad)
+
     def test_a_symlink_is_refused(self):
         target = self.folder / self.NAMES[0]
         moved = Path(self.temp.name).parent / f"{self.folder.name}-moved"
