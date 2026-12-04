@@ -59,3 +59,10 @@ transaction, so no checkpoint setting lowers it.
 - **A larger checkpoint (4000 or 16000 pages)**: measured no faster, and 16000 raised the peak.
 - **An idle `wal_checkpoint(TRUNCATE)`** as ADR-NF-021 does after compaction: the log already
   comes down at the next write; more code for a transient size.
+
+## Amendment 2026-12-04 (#83, ADR-NF-026)
+
+Every writer open of the email index now also sets `auto_vacuum = INCREMENTAL` before the FTS5
+probe (`db::open_writer_file`; it takes effect on a new file, and on an older one at its one-time
+conversion), and the email reader maps none of the file on Windows
+(`EMAIL_READER_MMAP_SIZE_BYTES`).

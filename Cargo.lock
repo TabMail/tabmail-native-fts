@@ -2104,6 +2104,7 @@ dependencies = [
  "flexi_logger",
  "hex",
  "log",
+ "nix",
  "predicates",
  "rusqlite",
  "safetensors 0.5.3",
@@ -2114,6 +2115,7 @@ dependencies = [
  "tokenizers",
  "unicode_categories",
  "ureq",
+ "windows-sys 0.61.2",
  "zerocopy",
 ]
 

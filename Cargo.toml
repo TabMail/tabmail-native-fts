@@ -40,6 +40,18 @@ safetensors = "0.5"
 # Already a dependency of tokenizers (no new crate); its category tables add about 20 KB.
 unicode_categories = "0.1.1"
 
+# Free disk space before the email index's one-time conversion (#83): statvfs and access on Unix,
+# GetDiskFreeSpaceExW on Windows. windows-sys with this feature is already in the Windows build, and
+# nix with "fs" in the macOS build (through zip, which takes it on macOS and the BSDs only), so
+# neither adds a crate there. On Linux nix and its build helper cfg_aliases are new. Why nix: it is
+# already in this lockfile (and so in cargo audit), and its safe statvfs and access wrappers avoid
+# new unsafe libc code of our own.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 assert_cmd = "2.0.16"
 predicates = "3.1.2"

@@ -357,6 +357,127 @@ PRAGMA journal_size_limit = {journal_size_limit};\n\
     Ok(())
 }
 
+/// Opens a database file for its writer: the email index (#83) and the memory database (#11). A
+/// new file is first set to give freed pages back to the disk a step at a time (`compact_step`):
+/// that holds only before its first table, and the FTS5 probe creates one. On an existing file it
+/// changes nothing until a VACUUM, which writes it into the file (`compact_step`'s conversion).
+pub(crate) fn open_writer_file(db_path: &Path) -> anyhow::Result<Connection> {
+    let conn = Connection::open(db_path).with_context(|| format!("open db {}", db_path.display()))?;
+    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+    ensure_fts5_available(&conn)?;
+    Ok(conn)
+}
+
+/// Bytes a database uses: pages in use times the page size. Freed pages stay in the file (the
+/// freelist) and are reused, so this is less than the file's length.
+pub(crate) fn used_bytes(conn: &Connection) -> anyhow::Result<i64> {
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    Ok((page_count - freelist_count) * page_size)
+}
+
+/// When `compact_step` converts an older file (`auto_vacuum = NONE`), which cannot give pages
+/// back until one VACUUM rewrites it.
+pub(crate) enum Conversion<'a> {
+    /// At the first idle moment with at least the free share that starts a compaction (the memory
+    /// database, #11: a trim frees whole pages).
+    AtFreeShare,
+    /// At the first idle moment whatever its free share, once `room` answers true for the used
+    /// bytes (the email index, #83: see `compact_email_step`).
+    WhenRoom(&'a dyn Fn(i64) -> anyhow::Result<bool>),
+}
+
+/// One step of giving a database's free pages back to the disk, which the writer runs while no
+/// request waits. Answers whether it did work: the writer passes that back as `started` and asks
+/// again.
+///
+/// - A file created with `auto_vacuum = INCREMENTAL` (`open_writer_file`) frees `step_pages` per
+///   step. It starts once at least `min_free_percent` of the file is free (fewer are left to later
+///   writes, which reuse them) and, once `started`, goes on until none is.
+/// - An older one (`auto_vacuum = NONE`) cannot free pages until one VACUUM converts it, when
+///   `conversion` says. That VACUUM copies what is used (about 14-19 s per GB; a request waits for
+///   it, ADR-NF-021, ADR-NF-026), the copy on disk rather than in RAM, and writes the INCREMENTAL
+///   mode `open_writer_file` set on this connection. It keeps every rowid: the bundled SQLite's
+///   VACUUM keeps the rowids of any table with an index (`xferOptimization`: `OP_NewRowid` only
+///   for a table with neither an INTEGER PRIMARY KEY nor an index), and each table here without
+///   an INTEGER PRIMARY KEY has its PRIMARY KEY's: `memory_ids` and `message_ids`, whose rowids
+///   join the FTS, meta and vector tables, and sqlite-vec's vector chunks, which it reads by rowid.
+///   SQLite documents only that VACUUM "may change" such rowids, so tests pin it on the bundled
+///   version for both databases.
+///
+/// Once no page is free, the log is checkpointed and cut to nothing, so the files shrink now
+/// rather than at the next write.
+pub(crate) fn compact_step(
+    conn: &Connection,
+    started: bool,
+    what: &str,
+    min_free_percent: i64,
+    step_pages: i64,
+    conversion: Conversion<'_>,
+) -> anyhow::Result<bool> {
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let mode: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+    let convert_now = mode == 0 && matches!(conversion, Conversion::WhenRoom(_));
+    if !convert_now && (free == 0 || (!started && free * 100 < page_count * min_free_percent)) {
+        return Ok(false);
+    }
+    match mode {
+        2 => {
+            // One row per page freed: stepping it only once (as `execute_batch` does) frees one page.
+            let mut stmt = conn.prepare(&format!("PRAGMA incremental_vacuum({step_pages})"))?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        0 => {
+            if let Conversion::WhenRoom(room) = conversion {
+                if !room(used_bytes(conn)?)? {
+                    return Ok(false);
+                }
+            }
+            log::info!("Converting the {what} once, so freed space can go back to the disk");
+            // The VACUUM writes the mode `open_writer_file` set on this connection (INCREMENTAL).
+            conn.execute_batch("PRAGMA temp_store = FILE;")?;
+            let vacuumed = conn.execute_batch("VACUUM;");
+            conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+            vacuumed?;
+        }
+        _ => return Ok(false),
+    }
+    let left: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    if left == 0 {
+        // Waits for a read in progress (the busy timeout); still busy, the log is cut when it restarts.
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        log::info!("Compacted the {what}: {} bytes used{}", used_bytes(conn)?, if busy != 0 { ", log left until its next restart" } else { "" });
+    }
+    // A step that freed nothing would only be asked again.
+    Ok(left < free)
+}
+
+/// One step of giving the email index's free pages back to the disk (#83, ADR-NF-026), which the
+/// writer runs while no request waits: `compact_step` with the email index's numbers
+/// (`config::sqlite::COMPACT_*`).
+///
+/// An older index (`auto_vacuum = NONE`, every index before #83) is converted at the first idle
+/// moment whatever its free share, once `room` answers true for its used bytes (the writer asks
+/// `disk_space::room_to_convert` with its own `fts.db` path). Removing mail frees few pages until
+/// FTS5 merges the segments it is in, and sqlite-vec only marks a removed vector's slot (15% of the
+/// messages removed left 1.6% of a 4.6 GB index free, 2026-12-04), so a free-share condition would
+/// leave most indexes unconverted. The conversion takes about 17 s per GB used (warm cache), once per
+/// index: over about 3.6 GB a request waits past the client's 60 s timeout (owner-accepted
+/// 2026-11-27).
+pub fn compact_email_step(conn: &Connection, started: bool, room: &dyn Fn(i64) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    compact_step(
+        conn,
+        started,
+        "email index",
+        config::sqlite::COMPACT_MIN_FREE_PERCENT,
+        config::sqlite::COMPACT_STEP_PAGES,
+        Conversion::WhenRoom(room),
+    )
+}
+
 pub fn init_database(conn: &Connection) -> anyhow::Result<()> {
     log::info!("Initializing database schema (year-sharded FTS)");
 
@@ -468,8 +589,7 @@ pub fn open_or_create_db(profile_dir: &Path) -> anyhow::Result<(PathBuf, Connect
     log::info!("  FTS Dir: {}", fts_dir.display());
     log::info!("  DB Path: {}", db_path.display());
 
-    let conn = Connection::open(&db_path).with_context(|| format!("open db {}", db_path.display()))?;
-    ensure_fts5_available(&conn)?;
+    let conn = open_writer_file(&db_path)?;
 
     let mut known_years = HashSet::new();
 
@@ -597,7 +717,8 @@ pub(crate) fn needs_vec_cosine_migration(conn: &Connection, table_name: &str) ->
 
 /// Open a read-only connection to an existing FTS database.
 /// Used by the reader thread in multi-threaded mode.
-/// Applies same cache/mmap/busy_timeout pragmas as the primary connection.
+/// Applies the writer's cache and busy_timeout pragmas; on Windows it maps none of the file, so the
+/// file can shrink when the writer gives pages back (`EMAIL_READER_MMAP_SIZE_BYTES`, #83).
 pub fn open_read_only_connection(db_path: &Path) -> anyhow::Result<Connection> {
     let conn = Connection::open_with_flags(
         db_path,
@@ -615,7 +736,7 @@ PRAGMA mmap_size = {mmap_size};\n\
 PRAGMA busy_timeout = {busy_timeout};\n\
 ",
         cache_size = config::sqlite::PRAGMA_CACHE_SIZE_KIB_NEG,
-        mmap_size = config::sqlite::PRAGMA_MMAP_SIZE_BYTES,
+        mmap_size = config::sqlite::EMAIL_READER_MMAP_SIZE_BYTES,
         busy_timeout = config::sqlite::PRAGMA_BUSY_TIMEOUT_MS,
     ))?;
 
@@ -1825,8 +1946,7 @@ pub fn clear_rebuild_standalone(db_path: &Path, conn: Connection) -> anyhow::Res
 /// not there: what a clear opens after deleting the files, and what the writer opens again when
 /// a clear failed before it could.
 pub fn open_writer_connection(db_path: &Path) -> anyhow::Result<Connection> {
-    let conn = Connection::open(db_path)?;
-    ensure_fts5_available(&conn)?;
+    let conn = open_writer_file(db_path)?;
     init_database(&conn)?;
     Ok(conn)
 }
@@ -6660,6 +6780,211 @@ pub(crate) mod tests {
         assert!(written > 2 * WAL_PEAK_CEILING_BYTES, "the fixture must write more than the bound: {written}");
         assert!(largest <= WAL_PEAK_CEILING_BYTES, "the log reached {largest} bytes");
         assert_eq!(db_count(&conn).unwrap(), 2500);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    // --- giving the email index's freed space back to the disk (#83) ---
+
+    fn pragma(conn: &Connection, name: &str) -> i64 {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0)).unwrap()
+    }
+
+    /// The email index's files on disk: the database and its log.
+    fn email_files_size(path: &Path) -> u64 {
+        std::fs::metadata(path).unwrap().len() + email_wal_size(path)
+    }
+
+    /// An email index from before #83 (`auto_vacuum` NONE, fixed by its first table) holding `n`
+    /// messages, each with its own vector, then every third removed, so the rowids have gaps and
+    /// a few pages are free.
+    pub(crate) fn older_email_index(name: &str, n: usize) -> (PathBuf, PathBuf, Connection, HashSet<i32>) {
+        older_email_index_removing_every(name, n, 3)
+    }
+
+    /// `older_email_index` with every `removed_every`th message removed.
+    fn older_email_index_removing_every(name: &str, n: usize, removed_every: usize) -> (PathBuf, PathBuf, Connection, HashSet<i32>) {
+        crate::fts::memory_db::tests::register_vec();
+        let profile = std::env::temp_dir().join(format!("tabmail-fts-older-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(profile.join("tabmail_fts")).unwrap();
+        Connection::open(profile.join("tabmail_fts").join("fts.db"))
+            .unwrap()
+            .execute_batch("PRAGMA auto_vacuum = NONE; CREATE TABLE fixes_the_mode (a); DROP TABLE fixes_the_mode;")
+            .unwrap();
+        let (path, mut conn, mut known_years) = open_or_create_db(&profile).unwrap();
+        assert_eq!(pragma(&conn, "auto_vacuum"), 0, "the fixture is an older index");
+        index_batch(&mut conn, &sized_email_rows(0, n, 200), None, &mut known_years).unwrap();
+        let ids: Vec<i64> = conn
+            .prepare("SELECT rowid FROM message_ids ORDER BY rowid").unwrap()
+            .query_map([], |r| r.get(0)).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        for (i, id) in ids.into_iter().enumerate() {
+            let vector: Vec<f32> = (0..config::embedding::EMBEDDING_DIMS).map(|j| ((i * 7 + j * 3) % 29) as f32 + 1.0).collect();
+            conn.execute("INSERT INTO messages_vec (rowid, embedding) VALUES (?1, ?2)", params![id, f32_vec_to_blob(&vector)]).unwrap();
+        }
+        let removed: Vec<Value> = (0..n).step_by(removed_every).map(|i| serde_json::json!(format!("acc:/INBOX:{i}"))).collect();
+        remove_batch(&mut conn, &removed).unwrap();
+        (profile, path, conn, known_years)
+    }
+
+    /// What a search finds, by meaning and by word, each match named by its msgId.
+    pub(crate) fn email_found(conn: &Connection, known_years: &HashSet<i32>) -> (Vec<(String, String)>, Vec<String>) {
+        let query: Vec<f32> = (0..config::embedding::EMBEDDING_DIMS).map(|j| ((j * 5) % 17) as f32 + 1.0).collect();
+        let by_meaning = conn
+            .prepare("SELECT i.msgId, v.distance FROM messages_vec v JOIN message_ids i ON i.rowid = v.rowid WHERE v.embedding MATCH ?1 AND k = 25 ORDER BY v.distance, i.msgId").unwrap()
+            .query_map(params![f32_vec_to_blob(&query)], |r| Ok((r.get(0)?, format!("{:.6}", r.get::<_, f64>(1)?)))).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        let mut by_word = search_ok(conn, "subject", known_years);
+        by_word.sort();
+        (by_meaning, by_word)
+    }
+
+    /// Gives space back as the idle writer does, a step at a time, with `room` as the disk check,
+    /// and answers how many steps did work.
+    fn compact_email_until_done(conn: &Connection, room: &dyn Fn(i64) -> anyhow::Result<bool>) -> usize {
+        let mut steps = 0;
+        while compact_email_step(conn, steps > 0, room).unwrap() {
+            steps += 1;
+            assert!(steps < 1000, "compaction must finish");
+        }
+        steps
+    }
+
+    #[test]
+    fn test_a_new_email_index_can_give_space_back_and_the_reader_maps_only_where_it_may() {
+        let (profile, path, conn, _) = temp_email_db("incremental");
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2, "a new index frees pages a step at a time");
+        // A clear's rebuild, and the writer's reopen after a failed clear, make a new index the same way.
+        let (conn, deleted) = clear_rebuild_standalone(&path, conn).unwrap();
+        deleted.unwrap();
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2, "a cleared index");
+        drop(conn);
+        delete_database_files(&path).unwrap();
+        let conn = open_writer_connection(&path).unwrap();
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2, "the writer's reopen");
+        // The reader maps the file except on Windows, where a mapping would stop it from shrinking.
+        let reader = open_read_only_connection(&path).unwrap();
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM message_meta", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(pragma(&reader, "mmap_size"), config::sqlite::EMAIL_READER_MMAP_SIZE_BYTES);
+        #[cfg(windows)]
+        assert_eq!(config::sqlite::EMAIL_READER_MMAP_SIZE_BYTES, 0);
+        #[cfg(not(windows))]
+        assert_eq!(config::sqlite::EMAIL_READER_MMAP_SIZE_BYTES, config::sqlite::PRAGMA_MMAP_SIZE_BYTES);
+        drop(reader);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn test_an_older_email_index_converts_once_whatever_its_free_share_keeping_every_row_and_rowid() {
+        // A tenth of the messages removed: some pages free, but below the share the memory waits for.
+        let (profile, path, conn, known_years) = older_email_index_removing_every("convert", 600, 10);
+        let (free, pages) = (pragma(&conn, "freelist_count"), pragma(&conn, "page_count"));
+        assert!(free > 0 && free * 100 < pages * config::sqlite::COMPACT_MIN_FREE_PERCENT, "{free} free of {pages}: below the share, as removed mail leaves it");
+        let rows = crate::fts::memory_db::tests::every_row(&conn);
+        let results = email_found(&conn, &known_years);
+        assert!(!results.0.is_empty() && !results.1.is_empty());
+        let used = used_bytes(&conn).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let room = |bytes: i64| -> anyhow::Result<bool> {
+            asked.borrow_mut().push(bytes);
+            Ok(true)
+        };
+
+        compact_email_until_done(&conn, &room);
+
+        assert_eq!(*asked.borrow(), vec![used], "the disks were asked once, for room for what is used");
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2, "later removals free a step at a time");
+        assert_eq!(pragma(&conn, "temp_store"), 2, "MEMORY again after the VACUUM");
+        assert_eq!(pragma(&conn, "freelist_count"), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), (pragma(&conn, "page_count") * pragma(&conn, "page_size")) as u64, "the file holds only the pages in use");
+        assert_eq!(email_wal_size(&path), 0, "the log is cut");
+        // Every row of every table, the vector chunks too, with the rowids that join them.
+        assert!(crate::fts::memory_db::tests::every_row(&conn) == rows, "VACUUM changed a row or a rowid");
+        assert_eq!(email_found(&conn, &known_years), results);
+        drop(conn);
+        let (_, conn, known_years) = open_or_create_db(&profile).unwrap();
+        assert!(crate::fts::memory_db::tests::every_row(&conn) == rows);
+        assert_eq!(email_found(&conn, &known_years), results);
+        // A later start has nothing to convert and asks the disks nothing.
+        assert_eq!(compact_email_until_done(&conn, &|_| panic!("a converted index asks for no room")), 0);
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn test_an_older_email_index_waits_for_disk_room_changing_nothing() {
+        let (profile, path, conn, _) = older_email_index("no-room", 300);
+        let rows = crate::fts::memory_db::tests::every_row(&conn);
+        let free = pragma(&conn, "freelist_count");
+        let size = email_files_size(&path);
+
+        assert!(!compact_email_step(&conn, false, &|_| Ok(false)).unwrap(), "no room: nothing to do until a later idle moment");
+
+        assert_eq!((pragma(&conn, "auto_vacuum"), pragma(&conn, "freelist_count")), (0, free));
+        assert_eq!(pragma(&conn, "temp_store"), 2);
+        assert!(crate::fts::memory_db::tests::every_row(&conn) == rows);
+        assert_eq!(email_files_size(&path), size);
+        // The writer's check: no disk has room for an index this large, and any has room for none.
+        assert!(!crate::fts::disk_space::room_to_convert(&path, i64::MAX / 100).unwrap());
+        assert!(crate::fts::disk_space::room_to_convert(&path, 0).unwrap());
+        // A disk check that fails is an error, not room.
+        assert!(compact_email_step(&conn, false, &|_| anyhow::bail!("no disk")).is_err());
+        assert_eq!(pragma(&conn, "auto_vacuum"), 0);
+        // A later idle moment with room converts it.
+        compact_email_until_done(&conn, &|used| crate::fts::disk_space::room_to_convert(&path, used));
+        assert_eq!(pragma(&conn, "auto_vacuum"), 2);
+        assert!(crate::fts::memory_db::tests::every_row(&conn) == rows);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn test_an_email_index_gives_free_pages_back_from_its_share_in_bounded_steps() {
+        let (profile, path, conn, _) = temp_email_db("steps");
+        let never = |_: i64| -> anyhow::Result<bool> { panic!("an index that frees a step at a time asks for no room") };
+        conn.execute_batch(
+            "CREATE TABLE filler (a);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) INSERT INTO filler SELECT zeroblob(3000) FROM n;
+             DELETE FROM filler WHERE rowid <= 300;",
+        )
+        .unwrap();
+        let (free, pages) = (pragma(&conn, "freelist_count"), pragma(&conn, "page_count"));
+        assert!(free > 0 && free * 100 < pages * config::sqlite::COMPACT_MIN_FREE_PERCENT, "{free} free of {pages}");
+
+        // Below the share, the pages are left to later writes.
+        assert!(!compact_email_step(&conn, false, &never).unwrap());
+        assert_eq!((pragma(&conn, "freelist_count"), pragma(&conn, "page_count")), (free, pages));
+
+        // The email reader, open and reading through the compaction as in the helper, must not
+        // keep the file from getting shorter: on Windows a file another handle maps cannot be cut
+        // shorter, and SQLite reports that as done (the reader maps none of it there).
+        let reader = open_read_only_connection(&path).unwrap();
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 11700);
+        conn.execute_batch("DELETE FROM filler;").unwrap();
+        let free = pragma(&conn, "freelist_count");
+        assert!(free * 100 >= pragma(&conn, "page_count") * config::sqlite::COMPACT_MIN_FREE_PERCENT);
+        assert!(free > config::sqlite::COMPACT_STEP_PAGES, "{free} free pages: too few for two steps");
+        let peak = email_files_size(&path);
+
+        // One step frees its share of pages, no more (a request waiting is served after it).
+        assert!(compact_email_step(&conn, false, &never).unwrap());
+        assert_eq!(pragma(&conn, "freelist_count"), free - config::sqlite::COMPACT_STEP_PAGES);
+        let mut steps = 1;
+        while compact_email_step(&conn, true, &never).unwrap() {
+            steps += 1;
+            assert!(steps < 1000, "compaction must finish");
+        }
+
+        assert_eq!(steps as i64, (free + config::sqlite::COMPACT_STEP_PAGES - 1) / config::sqlite::COMPACT_STEP_PAGES);
+        assert_eq!(pragma(&conn, "freelist_count"), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), (pragma(&conn, "page_count") * pragma(&conn, "page_size")) as u64);
+        assert_eq!(email_wal_size(&path), 0, "the log is cut");
+        assert!(email_files_size(&path) <= peak - free as u64 * pragma(&conn, "page_size") as u64);
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "the reader reads the shorter file");
+        drop(reader);
         drop(conn);
         let _ = std::fs::remove_dir_all(&profile);
     }

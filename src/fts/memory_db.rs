@@ -184,16 +184,6 @@ fn rebuild_memory_fts_if_stale_tokenizer(conn: &mut Connection) -> anyhow::Resul
     Ok(())
 }
 
-/// Opens the memory database's file for the writer. A new file is first set to give freed pages
-/// back to the disk a step at a time (`compact_memory_step`, #11): that holds only before its first
-/// table, and the FTS5 probe creates one. On an existing file it changes nothing (only a VACUUM can).
-fn open_memory_file(db_path: &Path) -> anyhow::Result<Connection> {
-    let conn = Connection::open(db_path).with_context(|| format!("open memory db {}", db_path.display()))?;
-    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
-    super::db::ensure_fts5_available(&conn)?;
-    Ok(conn)
-}
-
 /// The memory database's file in `fts_dir`.
 pub fn memory_db_path(fts_dir: &Path) -> PathBuf {
     fts_dir.join("memory.db")
@@ -205,7 +195,7 @@ pub fn open_or_create_memory_db(fts_dir: &Path) -> anyhow::Result<(PathBuf, Conn
     log::info!("Initializing memory database");
     log::info!("  Memory DB Path: {}", db_path.display());
 
-    let mut conn = open_memory_file(&db_path)?;
+    let mut conn = super::db::open_writer_file(&db_path)?;
 
     // Check if schema exists. memory_meta is created after memory_fts, so a memory whose creation
     // stopped between them (a full disk, a crash) is completed by init's IF NOT EXISTS statements
@@ -907,63 +897,23 @@ pub fn memory_remove_batch(conn: &mut Connection, ids: &[Value]) -> anyhow::Resu
 /// pages stay in the file (the freelist) and are reused, so this is the size
 /// the limit applies to, not the file length.
 pub fn memory_used_bytes(conn: &Connection) -> anyhow::Result<i64> {
-    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-    let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-    Ok((page_count - freelist_count) * page_size)
+    super::db::used_bytes(conn)
 }
 
 /// One step of giving the memory's free pages back to the disk (#11), which the writer runs while
-/// no request waits. It starts once at least `COMPACT_MIN_FREE_PERCENT` of the file is free (fewer
-/// are left to later writes, which reuse them) and, once `started`, goes on until none is. Answers
-/// whether it did work: the writer passes that back as `started` and asks again.
-///
-/// - A memory created with `auto_vacuum = INCREMENTAL` (every memory since #11, and every one
-///   memoryClear rebuilt) frees `COMPACT_STEP_PAGES` per step.
-/// - An older one (`auto_vacuum = NONE`) cannot free pages until one VACUUM converts it. That
-///   VACUUM copies what is kept (about 14-19 s per GB; a request waits for it, ADR-NF-021), the copy
-///   on disk rather than in RAM. It keeps every rowid here: the bundled SQLite's VACUUM keeps the
-///   rowids of any table with an index
-///   (`xferOptimization`: `OP_NewRowid` only for a table with neither an INTEGER PRIMARY KEY nor an
-///   index), and each table here without an INTEGER PRIMARY KEY has its PRIMARY KEY's:
-///   `memory_ids`, whose rowid joins `memory_fts`, `memory_meta` and `memory_vec`, and
-///   sqlite-vec's vector chunks, which it reads by rowid. SQLite documents only that VACUUM "may
-///   change" such rowids, so a test pins it on the bundled version.
-///
-/// Once no page is free, the log is checkpointed and cut to nothing, so the files shrink now
-/// rather than at the next write.
+/// no request waits: `compact_step` with the memory's numbers (`config::memory::COMPACT_*`). An
+/// older memory (`auto_vacuum = NONE`) is converted by one VACUUM at the first idle moment with at
+/// least `COMPACT_MIN_FREE_PERCENT` of it free (a trim frees whole pages). Answers whether it did
+/// work: the writer passes that back as `started` and asks again.
 pub fn compact_memory_step(conn: &Connection, started: bool) -> anyhow::Result<bool> {
-    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-    let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    if free == 0 || (!started && free * 100 < page_count * config::memory::COMPACT_MIN_FREE_PERCENT) {
-        return Ok(false);
-    }
-    let mode: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
-    match mode {
-        2 => {
-            // One row per page freed: stepping it only once (as `execute_batch` does) frees one page.
-            let mut stmt = conn.prepare(&format!("PRAGMA incremental_vacuum({})", config::memory::COMPACT_STEP_PAGES))?;
-            let mut rows = stmt.query([])?;
-            while rows.next()?.is_some() {}
-        }
-        0 => {
-            log::info!("Converting the memory database once, so freed space can go back to the disk");
-            // The VACUUM writes the mode `open_memory_file` set on this connection (INCREMENTAL).
-            conn.execute_batch("PRAGMA temp_store = FILE;")?;
-            let vacuumed = conn.execute_batch("VACUUM;");
-            conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
-            vacuumed?;
-        }
-        _ => return Ok(false),
-    }
-    let left: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    if left == 0 {
-        // Waits for a read in progress (the busy timeout); still busy, the log is cut when it restarts.
-        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        log::info!("Memory database compacted: {} bytes used{}", memory_used_bytes(conn)?, if busy != 0 { ", log left until its next restart" } else { "" });
-    }
-    // A step that freed nothing would only be asked again.
-    Ok(left < free)
+    super::db::compact_step(
+        conn,
+        started,
+        "memory database",
+        config::memory::COMPACT_MIN_FREE_PERCENT,
+        config::memory::COMPACT_STEP_PAGES,
+        super::db::Conversion::AtFreeShare,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1213,7 +1163,7 @@ pub fn memory_clear_rebuild_standalone(db_path: &Path, conn: Connection) -> anyh
 /// not there: what memoryClear opens after deleting the files, and what the writer opens again
 /// when a memoryClear failed before it could.
 pub fn open_memory_writer_connection(db_path: &Path) -> anyhow::Result<Connection> {
-    let conn = open_memory_file(db_path)?;
+    let conn = super::db::open_writer_file(db_path)?;
     init_memory_database(&conn)?;
     Ok(conn)
 }

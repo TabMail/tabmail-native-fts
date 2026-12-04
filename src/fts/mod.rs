@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 pub mod db;
+pub mod disk_space;
 pub mod hybrid;
 pub mod memory_db;
 pub mod query;

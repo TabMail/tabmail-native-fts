@@ -700,7 +700,7 @@ fn writer_thread_main(
     log::info!("[writer] Thread started");
 
     loop {
-        let next = next_write_request(&rx, || idle.step(&mut email_conn, &mut memory_conn));
+        let next = next_write_request(&rx, || idle.step(&mut email_conn, &email_db_path, &mut memory_conn));
         let Some(msg) = next else { break };
         reopen_stand_in(&mut email_conn, "writer's email", || crate::fts::db::open_writer_connection(&email_db_path));
         reopen_stand_in(&mut memory_conn, "writer's memory", || memory_db::open_memory_writer_connection(&memory_db_path));
@@ -751,6 +751,8 @@ struct IdleWork {
     memory_trim: MemoryTrimWork,
     memory_compacting: bool,
     memory_compaction_stopped: bool,
+    email_compacting: bool,
+    email_compaction_stopped: bool,
     /// Set once the client has closed stdin (`WriterSender`): a trim step under way stops at its
     /// next row, as when its time runs out, and a shard conversion or memory compaction step is
     /// interrupted (`stopped_once_client_gone`, #75), so the helper exits at once instead of
@@ -767,22 +769,34 @@ impl IdleWork {
             memory_trim: MemoryTrimWork { budget: trim_budget(), pending: None },
             memory_compacting: false,
             memory_compaction_stopped: false,
+            email_compacting: false,
+            email_compaction_stopped: false,
             client_gone: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// One step: a stale shard, else a step of a trim left above its limit, else a step of giving
-    /// the memory's freed space back (the trim first, so the space it frees goes back too). True
-    /// while there is more to do. Nothing to convert, trim or compact in a failed clear's stand-in;
-    /// the next request reopens it.
-    fn step(&mut self, email_conn: &mut Connection, memory_conn: &mut Connection) -> bool {
+    /// the memory's freed space back (the trim first, so the space it frees goes back too), else a
+    /// step of giving the email index's freed space back (#83; the shards first, so a converted
+    /// shard's space goes back too). True while there is more to do. Nothing to convert, trim or
+    /// compact in a failed clear's stand-in; the next request reopens it. `email_db_path` is the
+    /// writer's own `fts.db` path, whose volumes the email index's conversion checks for room: the
+    /// connection's path would be missing for a folder name that is not UTF-8 (Linux folder names
+    /// are bytes; such a folder is reached through a symlink, for one).
+    fn step(&mut self, email_conn: &mut Connection, email_db_path: &Path, memory_conn: &mut Connection) -> bool {
         let gone = &self.client_gone;
         (!is_stand_in(email_conn)
             && stopped_once_client_gone(email_conn, gone, |conn| convert_one_shard_when_idle(conn, &mut self.attempted_shards, &mut self.shards_left)))
             || (!is_stand_in(memory_conn) && trim_memory_when_idle(memory_conn, &mut self.memory_trim.pending, self.memory_trim.budget, gone))
             || (!is_stand_in(memory_conn)
                 && stopped_once_client_gone(memory_conn, gone, |conn| {
-                    compact_memory_when_idle(conn, &mut self.memory_compacting, &mut self.memory_compaction_stopped)
+                    compact_when_idle(conn, "Memory", &mut self.memory_compacting, &mut self.memory_compaction_stopped, memory_db::compact_memory_step)
+                }))
+            || (!is_stand_in(email_conn)
+                && stopped_once_client_gone(email_conn, gone, |conn| {
+                    compact_when_idle(conn, "Email index", &mut self.email_compacting, &mut self.email_compaction_stopped, |conn, started| {
+                        crate::fts::db::compact_email_step(conn, started, &|used| crate::fts::disk_space::room_to_convert(email_db_path, used))
+                    })
                 }))
     }
 }
@@ -856,20 +870,27 @@ fn trim_memory_when_idle(conn: &mut Connection, pending: &mut Option<i64>, budge
     more
 }
 
-/// One idle step of giving the memory's freed space back (#11): true while there is more to do.
-/// `compacting` carries a compaction already begun across steps and the requests between them. An
-/// error stops it for this process (logged; the next start retries), as for the shards.
-fn compact_memory_when_idle(conn: &Connection, compacting: &mut bool, stopped: &mut bool) -> bool {
+/// One idle step of giving a database's freed space back (`step`: the memory's, #11, or the email
+/// index's, #83): true while there is more to do. `compacting` carries a compaction already begun
+/// across steps and the requests between them. An error stops it for this process (logged; the
+/// next start retries), as for the shards.
+fn compact_when_idle(
+    conn: &Connection,
+    what: &str,
+    compacting: &mut bool,
+    stopped: &mut bool,
+    step: impl FnOnce(&Connection, bool) -> anyhow::Result<bool>,
+) -> bool {
     if *stopped {
         return false;
     }
-    match memory_db::compact_memory_step(conn, *compacting) {
+    match step(conn, *compacting) {
         Ok(more) => {
             *compacting = more;
             more
         }
         Err(e) => {
-            log::error!("[writer] Memory compaction stopped until next start: {:?}", e);
+            log::error!("[writer] {what} compaction stopped until next start: {:?}", e);
             *stopped = true;
             false
         }
@@ -1591,6 +1612,10 @@ mod tests {
     use super::*;
     use crate::fts::synonyms::SynonymLookup;
 
+    /// The `fts.db` path the idle step gets beside an in-memory email connection: that connection
+    /// is a stand-in, so the step never reads the path.
+    const NO_EMAIL_FILE: &str = "";
+
     // ------------------------------------------------------------------
     // Orphaned indexes left by the profile guess (adopt_or_remove_orphaned_indexes).
     // ------------------------------------------------------------------
@@ -1989,7 +2014,7 @@ mod tests {
         assert!(memory_db::compact_memory_step(&conn, false).is_err());
         let (mut compacting, mut stopped) = (false, false);
         for _ in 0..3 {
-            assert!(!compact_memory_when_idle(&conn, &mut compacting, &mut stopped), "an error must not keep the writer busy");
+            assert!(!compact_when_idle(&conn, "Memory", &mut compacting, &mut stopped, memory_db::compact_memory_step), "an error must not keep the writer busy");
         }
         drop(conn);
         // Once the fault is gone, this process still does not try again (a failing VACUUM can take
@@ -1997,11 +2022,11 @@ mod tests {
         let writer = Connection::open(&path).unwrap();
         let free = || -> i64 { writer.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap() };
         let before = free();
-        assert!(!compact_memory_when_idle(&writer, &mut compacting, &mut stopped));
+        assert!(!compact_when_idle(&writer, "Memory", &mut compacting, &mut stopped, memory_db::compact_memory_step));
         assert_eq!(free(), before, "a stopped compaction must not run");
         // ... and the next start does.
         let (mut compacting, mut stopped) = (false, false);
-        while compact_memory_when_idle(&writer, &mut compacting, &mut stopped) {}
+        while compact_when_idle(&writer, "Memory", &mut compacting, &mut stopped, memory_db::compact_memory_step) {}
         assert_eq!(free(), 0);
         drop(writer);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2027,7 +2052,7 @@ mod tests {
 
         let (mut compacting, mut stopped) = (false, false);
         let mut steps = 0;
-        while compact_memory_when_idle(&conn, &mut compacting, &mut stopped) {
+        while compact_when_idle(&conn, "Memory", &mut compacting, &mut stopped, memory_db::compact_memory_step) {
             steps += 1;
             assert!(steps < 100, "compaction must finish");
         }
@@ -2113,11 +2138,11 @@ mod tests {
         // requests between steps, so a step must never run the whole trim.
         let mut email = Connection::open_in_memory().unwrap();
         let count = memory_db::memory_db_count(&memory).unwrap();
-        assert!(idle.step(&mut email, &mut memory), "more is left after one step");
+        assert!(idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory), "more is left after one step");
         assert!(memory_db::memory_used_bytes(&memory).unwrap() > limit, "one step must not run the whole trim");
         assert!(memory_db::memory_db_count(&memory).unwrap() < count, "a step removes rows");
         let mut steps = 1;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 100_000, "the idle writer must finish the trim and stop");
         }
@@ -2155,7 +2180,7 @@ mod tests {
         let count = memory_db::memory_db_count(&memory).unwrap();
         let mut email = Connection::open_in_memory().unwrap();
         let mut steps = 0;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 100_000, "the idle writer must stop");
         }
@@ -2298,7 +2323,7 @@ mod tests {
         let count = memory_db::memory_db_count(&memory).unwrap();
         let mut email = Connection::open_in_memory().unwrap();
         let mut steps = 0;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 100_000, "the idle writer must stop");
         }
@@ -2402,13 +2427,13 @@ mod tests {
         idle.client_gone.store(true, Ordering::Relaxed);
         let mut email = Connection::open_in_memory().unwrap();
 
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
         assert_eq!(memory_db::memory_db_count(&memory).unwrap(), 3000, "no row removed once the client has gone");
         assert!(memory_db::memory_used_bytes(&memory).unwrap() > limit);
         assert!(memory.is_autocommit(), "no transaction left open");
         // Two-sided: with the client still there, the same step trims.
         idle.client_gone.store(false, Ordering::Relaxed);
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
         assert!(memory_db::memory_used_bytes(&memory).unwrap() <= limit);
         drop(memory);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2455,7 +2480,7 @@ mod tests {
         }
         let mut email = Connection::open_in_memory().unwrap();
 
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
         assert!(idle.client_gone.load(Ordering::Relaxed), "the fixture must mark the client gone during a delete");
         assert!(memory.is_autocommit(), "the stopped step commits and holds no write transaction");
         assert_eq!(memory_db::memory_db_count(&memory).unwrap(), 2999, "one whole exchange goes, then it stops");
@@ -2475,13 +2500,13 @@ mod tests {
 
     /// An email database in a temporary folder with one shard in the schema from before the
     /// attachmentNames column, holding `n` messages, so the idle writer has a shard to convert.
-    fn email_with_a_stale_shard(name: &str, n: usize) -> (PathBuf, Connection) {
+    fn email_with_a_stale_shard(name: &str, n: usize) -> (PathBuf, PathBuf, Connection) {
         // The email database opens sqlite-vec tables, as main() registers it for.
         memory_db::tests::register_vec();
         let dir = std::env::temp_dir().join(format!("tabmail-idle-stop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (_path, conn, _years) = open_or_create_db(&dir).unwrap();
+        let (path, conn, _years) = open_or_create_db(&dir).unwrap();
         conn.execute_batch(&format!(
             r#"CREATE VIRTUAL TABLE messages_fts_2005 USING fts5(
                 msgId, subject, from_, to_, cc, bcc, body,
@@ -2493,7 +2518,7 @@ mod tests {
             crate::config::sqlite::FTS_TOKENIZE,
             crate::config::sqlite::FTS_PREFIXES,
         )).unwrap();
-        (dir, conn)
+        (dir, path, conn)
     }
 
     /// Whether the 2005 shard still has the old schema, and how many messages it holds.
@@ -2513,12 +2538,12 @@ mod tests {
         // #75: converting a shard is one transaction, so it can't stop at a row as the trim does.
         // Once the client has closed the helper, SQLite interrupts it: the shard stays as it was
         // for the next start, and the write lock is free for a helper started in its place.
-        let (dir, mut email) = email_with_a_stale_shard("shard", 5000);
+        let (dir, path, mut email) = email_with_a_stale_shard("shard", 5000);
         let mut memory = Connection::open_in_memory().unwrap();
         let mut idle = IdleWork::new();
         idle.client_gone.store(true, Ordering::Relaxed);
 
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, &path, &mut memory);
         assert_eq!(shard_2005(&email), (true, 5000), "the shard is left whole and unconverted");
         assert!(email.is_autocommit(), "no transaction left open");
         // The check is on only while the step runs: what the writer answers next is not cut short.
@@ -2526,7 +2551,7 @@ mod tests {
 
         // Two-sided: with the client still there, the same step converts it.
         let mut idle = IdleWork::new();
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, &path, &mut memory);
         assert_eq!(shard_2005(&email), (false, 5000));
         drop(email);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2546,7 +2571,7 @@ mod tests {
                 (*(flag as *const AtomicBool)).store(true, Ordering::Relaxed);
             }
         }
-        let (dir, mut email) = email_with_a_stale_shard("shard-during", 5000);
+        let (dir, path, mut email) = email_with_a_stale_shard("shard-during", 5000);
         let mut memory = Connection::open_in_memory().unwrap();
         let mut idle = IdleWork::new();
         unsafe {
@@ -2554,7 +2579,7 @@ mod tests {
                 Arc::as_ptr(&idle.client_gone) as *mut std::ffi::c_void);
         }
 
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, &path, &mut memory);
         assert!(idle.client_gone.load(Ordering::Relaxed), "the fixture must mark the client gone during the copy");
         unsafe { rusqlite::ffi::sqlite3_update_hook(email.handle(), None, std::ptr::null_mut()) };
         assert!(email.is_autocommit(), "no transaction left open");
@@ -2619,7 +2644,7 @@ mod tests {
         let mut idle = IdleWork::new();
         idle.client_gone.store(true, Ordering::Relaxed);
 
-        assert!(!idle.step(&mut email, &mut memory), "a stopped conversion leaves nothing to do in this process");
+        assert!(!idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory), "a stopped conversion leaves nothing to do in this process");
         assert_eq!(pragma(&memory, "auto_vacuum"), 0, "the memory is left unconverted");
         assert_eq!(pragma(&memory, "freelist_count"), free);
         assert!(memory_db::tests::every_row(&memory) == rows, "a row or a rowid changed");
@@ -2632,7 +2657,7 @@ mod tests {
 
         // Two-sided: with the client still there, the same step converts it.
         let mut idle = IdleWork::new();
-        idle.step(&mut email, &mut memory);
+        idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
         assert_eq!(pragma(&memory, "auto_vacuum"), 2);
         assert!(memory_db::tests::every_row(&memory) == rows);
         drop(memory);
@@ -2660,7 +2685,7 @@ mod tests {
             }))
             .unwrap();
 
-        let more = idle.step(&mut email, &mut memory);
+        let more = idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
         memory.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>).unwrap();
         assert!(idle.client_gone.load(Ordering::Relaxed), "the fixture must mark the client gone during the VACUUM");
         assert!(!more, "a stopped conversion leaves nothing to do in this process");
@@ -2677,6 +2702,117 @@ mod tests {
     }
 
     #[test]
+    fn test_an_idle_email_index_conversion_stops_once_the_client_has_gone_and_runs_with_it_there() {
+        // #83: an older email index converts by one VACUUM while the writer is idle, whatever its
+        // free share; like the memory's (#75), SQLite interrupts it once the client has closed the
+        // helper, leaving the index as it was for the next start.
+        let (profile, path, mut email, known_years) = crate::fts::db::tests::older_email_index("idle-convert", 300);
+        let rows = memory_db::tests::every_row(&email);
+        let results = crate::fts::db::tests::email_found(&email, &known_years);
+        let free = pragma(&email, "freelist_count");
+        let mut memory = Connection::open_in_memory().unwrap();
+        let mut idle = IdleWork::new();
+        idle.client_gone.store(true, Ordering::Relaxed);
+
+        assert!(!idle.step(&mut email, &path, &mut memory), "a stopped conversion leaves nothing to do in this process");
+        assert!(idle.email_compaction_stopped, "stopped until the next start");
+        assert_eq!((pragma(&email, "auto_vacuum"), pragma(&email, "freelist_count")), (0, free), "the index is left unconverted");
+        assert!(memory_db::tests::every_row(&email) == rows, "a row or a rowid changed");
+        assert_eq!(pragma(&email, "temp_store"), 2, "MEMORY again after the stopped VACUUM");
+        assert!(email.is_autocommit(), "no transaction left open");
+        drop(email);
+        let (_, mut email, known_years) = crate::fts::db::open_or_create_db(&profile).unwrap();
+        assert_eq!(pragma(&email, "auto_vacuum"), 0);
+        assert!(memory_db::tests::every_row(&email) == rows, "a row or a rowid changed on disk");
+
+        // Two-sided: with the client still there, the idle writer converts it, then has nothing to do.
+        let mut idle = IdleWork::new();
+        let mut steps = 0;
+        while idle.step(&mut email, &path, &mut memory) {
+            steps += 1;
+            assert!(steps < 100, "idle work must finish");
+        }
+        assert!(!idle.email_compaction_stopped);
+        assert_eq!((pragma(&email, "auto_vacuum"), pragma(&email, "freelist_count")), (2, 0));
+        assert!(memory_db::tests::every_row(&email) == rows);
+        assert_eq!(crate::fts::db::tests::email_found(&email, &known_years), results);
+        assert_eq!(std::fs::metadata(format!("{}-wal", path.display())).map(|m| m.len()).unwrap_or(0), 0, "the log is cut");
+        drop(email);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn test_email_index_compaction_stops_for_this_process_on_an_error() {
+        let (profile, path, email, _) = crate::fts::db::tests::older_email_index("idle-error", 60);
+        drop(email);
+        // An older index on a connection that cannot write it (as on a failing disk).
+        let mut email = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut memory = Connection::open_in_memory().unwrap();
+        let mut idle = IdleWork::new();
+        for _ in 0..3 {
+            assert!(!idle.step(&mut email, &path, &mut memory), "an error must not keep the writer busy");
+        }
+        assert!(idle.email_compaction_stopped);
+        assert_eq!(pragma(&email, "auto_vacuum"), 0);
+        drop(email);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn test_no_idle_email_compaction_runs_in_a_stand_in() {
+        // A failed clear leaves an in-memory stand-in until the next request reopens the index:
+        // the idle writer leaves it alone, and the reopened index is still compacted.
+        let mut stand_in = Connection::open_in_memory().unwrap();
+        assert!(is_stand_in(&stand_in));
+        let mut memory = Connection::open_in_memory().unwrap();
+        let mut idle = IdleWork::new();
+
+        assert!(!idle.step(&mut stand_in, Path::new(NO_EMAIL_FILE), &mut memory), "nothing to do in a stand-in");
+        assert!(!idle.email_compacting && !idle.email_compaction_stopped, "the stand-in neither starts nor stops it");
+
+        let (profile, path, mut email, _) = crate::fts::db::tests::older_email_index("idle-stand-in", 60);
+        let mut steps = 0;
+        while idle.step(&mut email, &path, &mut memory) {
+            steps += 1;
+            assert!(steps < 100, "idle work must finish");
+        }
+        assert_eq!(pragma(&email, "auto_vacuum"), 2, "the reopened index is converted");
+        drop(email);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_an_idle_email_index_in_a_folder_whose_name_is_not_utf8_still_converts() {
+        // Linux folder names are bytes. A profile folder whose name is not UTF-8 (reached through a
+        // symlink, for one) is still a valid profile, and its index converts like any other.
+        use std::os::unix::ffi::OsStrExt;
+
+        let (profile, _, email, _) = crate::fts::db::tests::older_email_index("not-utf8", 60);
+        drop(email);
+        let mut name = format!("tabmail-not-utf8-{}-", std::process::id()).into_bytes();
+        name.push(0xff);
+        let renamed = profile.with_file_name(std::ffi::OsStr::from_bytes(&name));
+        let _ = std::fs::remove_dir_all(&renamed);
+        std::fs::rename(&profile, &renamed).unwrap();
+        let (path, mut email, _) = crate::fts::db::open_or_create_db(&renamed).unwrap();
+        assert!(email.path().is_none(), "the connection cannot name a path that is not UTF-8");
+        assert_eq!(pragma(&email, "auto_vacuum"), 0);
+        let mut memory = Connection::open_in_memory().unwrap();
+        let mut idle = IdleWork::new();
+
+        let mut steps = 0;
+        while idle.step(&mut email, &path, &mut memory) {
+            steps += 1;
+            assert!(steps < 100, "idle work must finish");
+        }
+        assert!(!idle.email_compaction_stopped, "the disk check reads the writer's own path");
+        assert_eq!(pragma(&email, "auto_vacuum"), 2, "converted");
+        drop(email);
+        std::fs::remove_dir_all(&renamed).unwrap();
+    }
+
+    #[test]
     fn test_an_idle_incremental_compaction_step_stops_once_the_client_has_gone() {
         // A new or converted memory gives space back a step at a time (`incremental_vacuum`), one
         // statement per step: once the client has gone it is interrupted and rolls back too.
@@ -2687,7 +2823,7 @@ mod tests {
         let mut idle = IdleWork::new();
         idle.client_gone.store(true, Ordering::Relaxed);
 
-        assert!(!idle.step(&mut email, &mut memory), "a stopped compaction leaves nothing to do in this process");
+        assert!(!idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory), "a stopped compaction leaves nothing to do in this process");
         assert!(idle.memory_compaction_stopped, "stopped until the next start");
         assert_eq!(pragma(&memory, "freelist_count"), free, "the step under way rolled back");
         assert!(memory_db::tests::every_row(&memory) == rows, "a row or a rowid changed");
@@ -2695,7 +2831,7 @@ mod tests {
 
         // Two-sided: with the client still there, the same step frees one step's pages.
         let mut idle = IdleWork::new();
-        assert!(idle.step(&mut email, &mut memory));
+        assert!(idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory));
         assert_eq!(pragma(&memory, "freelist_count"), free - step);
         assert!(memory_db::tests::every_row(&memory) == rows);
         drop(memory);
@@ -2728,7 +2864,7 @@ mod tests {
         let count = memory_db::memory_db_count(&memory).unwrap();
         let mut email = Connection::open_in_memory().unwrap();
         let mut steps = 0;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 100_000, "the idle writer must stop");
         }
@@ -2758,7 +2894,7 @@ mod tests {
         let count = memory_db::memory_db_count(&memory).unwrap();
         let mut email = Connection::open_in_memory().unwrap();
         let mut steps = 0;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 100_000, "the idle writer must stop");
         }
@@ -2788,11 +2924,11 @@ mod tests {
         let mut idle = IdleWork::new();
         idle.memory_trim.pending = Some(1);
         let mut email = Connection::open_in_memory().unwrap();
-        assert!(!idle.step(&mut email, &mut stand_in));
+        assert!(!idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut stand_in));
         assert_eq!(idle.memory_trim.pending, Some(1), "kept for the memory once it is open again");
         // Once the memory is open again, the idle writer trims it.
         let mut steps = 0;
-        while idle.step(&mut email, &mut memory) {
+        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
             steps += 1;
             assert!(steps < 1000, "the idle writer must stop");
         }
