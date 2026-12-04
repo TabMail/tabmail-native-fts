@@ -25,6 +25,7 @@
 tabmail-native-fts/
 ├── Cargo.toml                   # Dependencies: ureq, rusqlite, candle, sqlite-vec
 ├── Cargo.lock
+├── .gitattributes               # Compiled-in text files (the notices) stay LF on every checkout, Windows included
 ├── THIRD_PARTY_NOTICES.txt      # Generated notices + license texts; ships with every form (ADR-NF-024)
 ├── about.toml / about.hbs       # cargo-about config (targets, clarifications) and template for it
 │

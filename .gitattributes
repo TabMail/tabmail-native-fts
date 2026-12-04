@@ -1,0 +1,4 @@
+# Files the helper compiles in with include_str! keep LF line endings on every checkout, so the Windows build
+# (Git for Windows checks text out with CRLF by default) embeds the same bytes as the copy published beside it.
+# tests/test_third_party_notices.py checks every compiled-in file against a CRLF checkout.
+THIRD_PARTY_NOTICES.txt text eol=lf

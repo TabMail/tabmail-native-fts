@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -399,6 +400,44 @@ class TestTemplate(unittest.TestCase):
         found = checker.problems(ignored, {"fixture-crate 1.2.3"}, clarified)
         self.assertEqual(len(found), 1)
         self.assertIn("does not credit fixture-crate under BSD-2-Clause", found[0])
+
+
+
+INCLUDE_STR = re.compile(r'include_str!\(concat!\(env!\("CARGO_MANIFEST_DIR"\), "/([^"]+)"\)\)')
+
+
+def compiled_in_text_files():
+    """Every repository file the helper compiles in with include_str!, as paths relative to ROOT."""
+    sources = sorted((ROOT / "src").rglob("*.rs"))
+    texts = [source.read_text() for source in sources]
+    paths = sorted({path for text in texts for path in INCLUDE_STR.findall(text)})
+    uses = sum(text.count("include_str!") for text in texts)
+    return paths, uses, sum(len(INCLUDE_STR.findall(text)) for text in texts)
+
+
+class TestCompiledInTextFiles(unittest.TestCase):
+    """A Windows checkout (Git for Windows sets core.autocrlf=true) gives every file the helper compiles in as text
+    with the same bytes as the repository, so the Windows binary embeds the notices published beside it."""
+
+    def test_every_include_str_names_a_repository_file_in_the_one_form_this_test_reads(self):
+        paths, uses, matched = compiled_in_text_files()
+        self.assertIn("THIRD_PARTY_NOTICES.txt", paths)
+        self.assertEqual(matched, uses, "an include_str! this test cannot read: name the file as the notices do")
+
+    def test_a_crlf_checkout_gives_each_compiled_in_file_unchanged(self):
+        paths, _, _ = compiled_in_text_files()
+        with tempfile.TemporaryDirectory() as folder:
+            env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
+            for path in paths:
+                with self.subTest(path=path):
+                    committed = subprocess.run(["git", "-C", str(ROOT), "cat-file", "blob", f":{path}"],
+                                               env=env, capture_output=True, check=True).stdout
+                    subprocess.run(["git", "-C", str(ROOT), "-c", "core.autocrlf=true", "-c", "core.eol=crlf",
+                                    "checkout-index", f"--prefix={folder}/", "--", path],
+                                   env=env, capture_output=True, check=True)
+                    checked_out = (Path(folder) / path).read_bytes()
+                    self.assertNotIn(b"\r", committed)
+                    self.assertEqual(checked_out, committed)
 
 
 if __name__ == "__main__":
