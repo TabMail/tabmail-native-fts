@@ -183,7 +183,7 @@ fn classify_method(method: &str) -> MethodTarget {
         | "findByHeaderMessageId" | "queryByDateRange" | "debugSample"
         | "countMsgIdRange" | "fingerprintMsgIdRange" | "listMsgIdRange"
         | "listFolderMembership" | "listFolderMembershipState"
-        | "folderMembershipSummary" => MethodTarget::Reader,
+        | "folderMembershipSummary" | "readSources" => MethodTarget::Reader,
 
         // Read-only memory operations
         "memorySearch" | "memoryStats" | "memoryDebugSample" | "memoryRead" => MethodTarget::Reader,
@@ -627,6 +627,34 @@ fn handle_read_request(
         "debugSample" => {
             let known_years = crate::fts::db::load_known_years(email_conn)?;
             let res = crate::fts::db::debug_sample(email_conn, &known_years)?;
+            Ok(serde_json::json!({ "id": msg_id, "result": res }))
+        }
+        "readSources" => {
+            let max_units = params
+                .get("maxUnits")
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0 && n <= config::sqlite::READ_SOURCES_MAX_UNITS)
+                .with_context(|| {
+                    format!("maxUnits must be a positive integer of at most {}", config::sqlite::READ_SOURCES_MAX_UNITS)
+                })? as usize;
+            let (key, ids) = match (params.get("msgIds"), params.get("memIds")) {
+                (Some(ids), None) => ("msgIds", ids),
+                (None, Some(ids)) => ("memIds", ids),
+                _ => anyhow::bail!("readSources takes exactly one of msgIds and memIds"),
+            };
+            let ids = ids.as_array().with_context(|| format!("{key} must be an array"))?;
+            if ids.len() > config::sqlite::READ_SOURCES_MAX_IDS {
+                anyhow::bail!("{key} has {} entries; at most {} are allowed", ids.len(), config::sqlite::READ_SOURCES_MAX_IDS);
+            }
+            let ids = ids
+                .iter()
+                .map(|v| v.as_str().with_context(|| format!("every {key} entry must be a string")))
+                .collect::<anyhow::Result<Vec<&str>>>()?;
+            let res = if key == "msgIds" {
+                crate::fts::db::read_email_sources(email_conn, &ids, max_units)?
+            } else {
+                memory_db::read_memory_sources(memory_conn, &ids, max_units)?
+            };
             Ok(serde_json::json!({ "id": msg_id, "result": res }))
         }
         "memorySearch" => {
@@ -1204,15 +1232,18 @@ fn handle_hello(msg_id: &str, params: &Value) -> anyhow::Result<Value> {
 }
 
 fn hello_capabilities() -> Value {
-    // The last three name behaviour a 0.11.8 helper lacks while reporting the same
-    // version, so a caller can refuse a request whose answer would be wrong (ADR-NF-018).
+    // memoryPreviewV1, memoryFilterBeforeLimitV1 and searchSortV1 name behaviour a 0.11.8
+    // helper lacks while reporting the same version, so a caller can refuse a request whose
+    // answer would be wrong (ADR-NF-018). excerptSourcesV1: the `marks` option and
+    // `readSources` (ADR-NF-028).
     serde_json::json!({
         "folderMembershipV1": true,
         "folderMembershipSummaryV1": true,
         "memorySizeLimitV1": true,
         "memoryPreviewV1": true,
         "memoryFilterBeforeLimitV1": true,
-        "searchSortV1": true
+        "searchSortV1": true,
+        "excerptSourcesV1": true
     })
 }
 
@@ -3070,6 +3101,7 @@ mod tests {
             "memoryPreviewV1",
             "memoryFilterBeforeLimitV1",
             "searchSortV1",
+            "excerptSourcesV1",
         ] {
             assert_eq!(capabilities[flag], true, "{flag}");
         }
@@ -3325,6 +3357,46 @@ mod tests {
         assert_eq!(resp["result"]["flags"].as_array().unwrap().len(), max);
         let over: Vec<String> = (0..=max).map(|i| format!("account1:/INBOX:{i}")).collect();
         let err = dispatch_read(&email, &memory, "getAttachmentFlags", serde_json::json!({ "msgIds": over })).unwrap_err();
+        assert!(err.to_string().contains("at most"), "got: {err}");
+    }
+
+    #[test]
+    fn test_dispatch_read_sources_routes_and_validates() {
+        let (email, memory) = test_conns();
+        memory
+            .execute_batch(
+                "CREATE TABLE memory_ids (memId TEXT PRIMARY KEY); CREATE TABLE memory_fts (content TEXT);\
+                 INSERT INTO memory_ids (memId) VALUES ('turn:a'); INSERT INTO memory_fts (rowid, content) VALUES (1, 'the turn');",
+            )
+            .unwrap();
+        assert!(matches!(classify_method("readSources"), MethodTarget::Reader));
+        let resp = dispatch_read(&email, &memory, "readSources", serde_json::json!({ "msgIds": ["acc:/:x"], "maxUnits": 10 })).unwrap();
+        assert_eq!(resp["id"], "test-1");
+        assert_eq!(resp["result"], serde_json::json!({ "ok": true, "next": null, "results": [{ "msgId": "acc:/:x", "missing": true }] }));
+        let resp = dispatch_read(&email, &memory, "readSources", serde_json::json!({ "memIds": ["turn:a"], "maxUnits": 8 })).unwrap();
+        assert_eq!(resp["result"]["results"], serde_json::json!([{ "memId": "turn:a", "content": "the turn" }]));
+        let max = config::sqlite::READ_SOURCES_MAX_UNITS;
+        let resp = dispatch_read(&email, &memory, "readSources", serde_json::json!({ "memIds": ["turn:a"], "maxUnits": max })).unwrap();
+        assert_eq!(resp["result"]["results"][0]["content"], "the turn");
+        for (params, said) in [
+            (serde_json::json!({ "msgIds": [] }), "maxUnits"),
+            (serde_json::json!({ "msgIds": [], "maxUnits": 0 }), "maxUnits"),
+            (serde_json::json!({ "msgIds": [], "maxUnits": max + 1 }), "maxUnits"),
+            (serde_json::json!({ "msgIds": [], "maxUnits": "10" }), "maxUnits"),
+            (serde_json::json!({ "maxUnits": 10 }), "exactly one"),
+            (serde_json::json!({ "msgIds": [], "memIds": [], "maxUnits": 10 }), "exactly one"),
+            (serde_json::json!({ "msgIds": "acc:/:x", "maxUnits": 10 }), "must be an array"),
+            (serde_json::json!({ "memIds": ["turn:a", 7], "maxUnits": 10 }), "must be a string"),
+        ] {
+            let err = dispatch_read(&email, &memory, "readSources", params.clone()).unwrap_err();
+            assert!(err.to_string().contains(said), "{params}: {err}");
+        }
+        let ids_max = config::sqlite::READ_SOURCES_MAX_IDS;
+        let at_max: Vec<String> = (0..ids_max).map(|i| format!("acc:/:{i}")).collect();
+        let resp = dispatch_read(&email, &memory, "readSources", serde_json::json!({ "msgIds": at_max, "maxUnits": 10 })).unwrap();
+        assert_eq!(resp["result"]["results"].as_array().unwrap().len(), ids_max);
+        let over: Vec<String> = (0..=ids_max).map(|i| format!("acc:/:{i}")).collect();
+        let err = dispatch_read(&email, &memory, "readSources", serde_json::json!({ "msgIds": over, "maxUnits": 10 })).unwrap_err();
         assert!(err.to_string().contains("at most"), "got: {err}");
     }
 

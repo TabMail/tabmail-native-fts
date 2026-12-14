@@ -129,6 +129,14 @@ pub mod sqlite {
     pub const ASSIGN_FOLDER_MEMBERSHIP_BATCH_MAX: usize = 1_000;
     /// Most msgIds one `getAttachmentFlags` request may ask about.
     pub const GET_ATTACHMENT_FLAGS_MAX_IDS: usize = 1_000;
+    /// Most ids one `readSources` request may ask about (one search page and some).
+    pub const READ_SOURCES_MAX_IDS: usize = 100;
+    /// Largest `maxUnits` a `readSources` request may give: a hit's text is returned only up to it,
+    /// and JSON writes a UTF-16 unit in at most 6 bytes, so one hit always fits the reply budget.
+    pub const READ_SOURCES_MAX_UNITS: u64 = 100_000;
+    /// The serialized `readSources` results stop before passing this, so the whole reply stays under
+    /// Thunderbird's 1 MiB native-messaging cap; the caller asks again from `next`.
+    pub const READ_SOURCES_REPLY_MAX_BYTES: usize = 768 * 1024;
 
     // Year-based FTS sharding
     pub const SHARD_MIN_YEAR: i32 = 2000;

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use crate::embeddings::engine::EmbeddingEngine;
+use crate::fts::db::SnippetMarks;
 use crate::fts::query::build_fts_match;
 use crate::fts::synonyms::SynonymLookup;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -443,7 +444,8 @@ struct MemoryMeta {
 /// With `previewChars` (a positive integer), each result's `content` and `snippet` come back cut to
 /// that many characters (code points): a caller that shows only the start of each exchange keeps its reply small
 /// whatever the rows hold (Thunderbird refuses a native message over 1 MiB, and memory rows are kept
-/// in full). The stored rows are unchanged; without it every result is whole, as before.
+/// in full). The stored rows are unchanged; without it every result is whole, as before. With `marks`
+/// (`SnippetMarks`), a cut ends with `…`.
 pub fn memory_search(
     conn: &Connection,
     q: &str,
@@ -458,6 +460,9 @@ pub fn memory_search(
     let mut results = memory_search_rows(&tx, q, params, synonyms, engine)?;
     drop(tx);
     let preview_chars = params.get("previewChars").and_then(|v| v.as_u64()).filter(|&n| n > 0);
+    // With `marks`, a cut ends with the ellipsis `snippet()` writes, so the caller can tell where the
+    // producer cut from where the text ends.
+    let marked = SnippetMarks::from_params(params) == SnippetMarks::Controls;
     if let Some(max) = preview_chars {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
         for result in &mut results {
@@ -465,6 +470,9 @@ pub fn memory_search(
                 if let Some(Value::String(text)) = result.get_mut(key) {
                     if let Some((end, _)) = text.char_indices().nth(max) {
                         text.truncate(end);
+                        if marked {
+                            text.push('…');
+                        }
                     }
                 }
             }
@@ -521,7 +529,7 @@ fn memory_search_rows(
         fts_query
     );
     let fts_candidates = if !fts_query.is_empty() {
-        memory_search_fts_candidates(conn, &fts_query, from_ts, to_ts, candidate_limit)?
+        memory_search_fts_candidates(conn, &fts_query, from_ts, to_ts, candidate_limit, SnippetMarks::from_params(params))?
     } else {
         vec![]
     };
@@ -695,18 +703,21 @@ fn memory_search_fts_only(
         log::info!("Empty memory FTS query after normalization");
         return Ok(vec![]);
     }
+    let (open, close) = SnippetMarks::from_params(params).sql();
 
     let mut sql = format!(
         r#"
         SELECT
             fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
-            snippet(memory_fts, 2, '[', ']', '…', {snippet_tokens}) AS snippet,
+            snippet(memory_fts, 2, {open}, {close}, '…', {snippet_tokens}) AS snippet,
             bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         WHERE memory_fts MATCH ?1
         "#,
-        snippet_tokens = config::sqlite::SEARCH_SNIPPET_TOKENS
+        snippet_tokens = config::sqlite::SEARCH_SNIPPET_TOKENS,
+        open = open,
+        close = close,
     );
 
     let mut bind: Vec<rusqlite::types::Value> =
@@ -770,19 +781,23 @@ fn memory_search_fts_candidates(
     from_ts: Option<i64>,
     to_ts: Option<i64>,
     limit: i64,
+    marks: SnippetMarks,
 ) -> anyhow::Result<Vec<MemoryFtsCandidate>> {
+    let (open, close) = marks.sql();
     let mut sql = format!(
         r#"
         SELECT
             fts.rowid,
             fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
-            snippet(memory_fts, 2, '[', ']', '…', {snippet_tokens}) AS snippet,
+            snippet(memory_fts, 2, {open}, {close}, '…', {snippet_tokens}) AS snippet,
             bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         WHERE memory_fts MATCH ?1
         "#,
-        snippet_tokens = config::sqlite::SEARCH_SNIPPET_TOKENS
+        snippet_tokens = config::sqlite::SEARCH_SNIPPET_TOKENS,
+        open = open,
+        close = close,
     );
 
     let mut bind: Vec<rusqlite::types::Value> =
@@ -1170,6 +1185,27 @@ pub fn open_memory_writer_connection(db_path: &Path) -> anyhow::Result<Connectio
 
 /// Read memory entries around a given timestamp (±tolerance_ms)
 /// Returns full conversation content for entries within the time window
+/// `readSources` for memory hits: each memId's `content`, the column a memory snippet is taken from,
+/// found by its rowid in `memory_ids`. One read transaction; the reply is `db::bounded_sources`'s.
+pub fn read_memory_sources(conn: &Connection, mem_ids: &[&str], max_units: usize) -> anyhow::Result<Value> {
+    let tx = conn.unchecked_transaction()?;
+    let reply = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT content FROM memory_fts WHERE rowid = (SELECT rowid FROM memory_ids WHERE memId = ?1)",
+        )?;
+        crate::fts::db::bounded_sources(mem_ids, "memId", |mem_id| {
+            let content: Option<String> = stmt.query_row(params![mem_id], |r| r.get(0)).optional()?;
+            Ok(content.map(|text| {
+                let mut source = serde_json::Map::new();
+                source.insert("content".into(), Value::String(text));
+                source
+            }))
+        }, max_units)?
+    };
+    drop(tx);
+    Ok(reply)
+}
+
 pub fn memory_read_by_timestamp(
     conn: &Connection,
     timestamp_ms: i64,
@@ -3320,7 +3356,7 @@ pub(crate) mod tests {
         let rows: Vec<Value> = (0..12).rev().map(|i| serde_json::json!({ "memId": format!("session:s{i}"), "role": "session",
             "content": "the quarterly budget", "sessionId": format!("s{i}"), "turnIndex": 0, "dateMs": now - i * hour })).collect();
         memory_index_batch(&mut conn, &rows, None).unwrap();
-        let mut ids: Vec<String> = memory_search_fts_candidates(&conn, "budget", None, None, 4).unwrap().into_iter().map(|c| c.mem_id).collect();
+        let mut ids: Vec<String> = memory_search_fts_candidates(&conn, "budget", None, None, 4, SnippetMarks::Brackets).unwrap().into_iter().map(|c| c.mem_id).collect();
         ids.sort();
         assert_eq!(ids, ["session:s0", "session:s1", "session:s2", "session:s3"]);
         drop(conn);
@@ -3338,7 +3374,7 @@ pub(crate) mod tests {
             "dateMs": chrono::Utc::now().timestamp_millis(), "content": "The penguin walks across the ice and eats fish." });
         memory_index_batch(&mut conn, &[row], Some(&engine)).unwrap();
         let fts_query = build_fts_match(Some(q), &[], true, &SynonymLookup::new());
-        let candidates = memory_search_fts_candidates(&conn, &fts_query, None, None, 100).unwrap();
+        let candidates = memory_search_fts_candidates(&conn, &fts_query, None, None, 100, SnippetMarks::Brackets).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].rank, 0.0);
         let params = serde_json::json!({ "ignoreDate": true, "limit": 100 });
@@ -3480,6 +3516,67 @@ pub(crate) mod tests {
         let found: Vec<String> = memory_search(&conn, "quarterly budget review", &serde_json::json!({ "ignoreDate": true, "limit": 100 }), &SynonymLookup::new(), Some(&engine))
             .unwrap().iter().map(|r| r["memId"].as_str().unwrap().to_string()).collect();
         assert_eq!(found[..5], ["best-0", "best-1", "best-2", "best-3", "weak-new"]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With `marks`, a memory search marks its matches with U+0001/U+0002, and a `previewChars` cut
+    /// of the text or the snippet ends with the producer's `…`; a result shorter than the cut is
+    /// whole, with no `…`.
+    #[test]
+    fn memory_search_marks_and_ends_a_cut_with_an_ellipsis_when_asked() {
+        let (dir, mut conn) = temp_memory_db("marks");
+        let now = chrono::Utc::now().timestamp_millis();
+        let long = format!("[USER]: 日本語 plan {}", "word ".repeat(50));
+        let rows = [
+            serde_json::json!({ "memId": "turn:long", "role": "session", "content": long, "sessionId": "persistent_chat", "turnIndex": 0, "dateMs": now }),
+            serde_json::json!({ "memId": "turn:short", "role": "session", "content": "plan ok", "sessionId": "persistent_chat", "turnIndex": 1, "dateMs": now - 1_000 }),
+        ];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let synonyms = SynonymLookup::new();
+        let search = |q: &str, params: Value| {
+            let mut results = memory_search(&conn, q, &params, &synonyms, None).unwrap();
+            results.sort_by(|a, b| a["memId"].as_str().cmp(&b["memId"].as_str()));
+            results
+        };
+        let plain = search("plan", serde_json::json!({ "ignoreDate": true }));
+        let marked = search("plan", serde_json::json!({ "ignoreDate": true, "marks": true }));
+        for (p, m) in plain.iter().zip(&marked) {
+            let (p, m) = (p["snippet"].as_str().unwrap(), m["snippet"].as_str().unwrap());
+            assert!(p.contains("[plan]") && m.contains("\u{1}plan\u{2}") && !m.contains("[plan]"), "{m:?}");
+            assert_eq!(m.replace('\u{1}', "[").replace('\u{2}', "]"), p);
+        }
+        for q in ["", "plan"] {
+            let cut = search(q, serde_json::json!({ "ignoreDate": true, "marks": true, "previewChars": 10 }));
+            assert_eq!(cut[0]["memId"], "turn:long");
+            assert_eq!(cut[0]["content"], "[USER]: 日本…", "{q:?}");
+            assert_eq!(cut[1]["content"], "plan ok", "{q:?}");
+            let unmarked = search(q, serde_json::json!({ "ignoreDate": true, "previewChars": 10 }));
+            assert_eq!(unmarked[0]["content"], "[USER]: 日本", "{q:?}");
+        }
+        let snippet = search("plan", serde_json::json!({ "ignoreDate": true, "marks": true, "previewChars": 3 }))[0]["snippet"].clone();
+        let whole = marked[0]["snippet"].as_str().unwrap();
+        assert_eq!(snippet, format!("{}…", whole.chars().take(3).collect::<String>()).as_str());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `readSources` for memory: each memId's whole `content` in request order, `missing` for one not
+    /// stored, `tooLong` (no text) past `maxUnits` UTF-16 units.
+    #[test]
+    fn read_memory_sources_returns_each_turns_content_or_why_not() {
+        let (dir, mut conn) = temp_memory_db("sources");
+        let now = chrono::Utc::now().timestamp_millis();
+        let content = format!("[USER]: 😀 {}", "word ".repeat(30));
+        let rows = [serde_json::json!({ "memId": "turn:a", "role": "session", "content": content, "sessionId": "persistent_chat", "turnIndex": 0, "dateMs": now })];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let units = content.encode_utf16().count();
+        let reply = read_memory_sources(&conn, &["turn:gone", "turn:a"], units).unwrap();
+        assert_eq!(reply, serde_json::json!({ "ok": true, "next": null, "results": [
+            { "memId": "turn:gone", "missing": true },
+            { "memId": "turn:a", "content": content },
+        ] }));
+        assert_eq!(read_memory_sources(&conn, &["turn:a"], units - 1).unwrap()["results"][0], serde_json::json!({ "memId": "turn:a", "tooLong": true }));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
