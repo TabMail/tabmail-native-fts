@@ -43,7 +43,8 @@ LIVE_LOG = "fts_helper.log_rCURRENT.log"
 # A session that has not finished by then is stuck (a read of a FIFO blocks).
 SESSION_DEADLINE_S = 60
 # Rows in a memory too large for one memoryTrim request (20 s budget) to finish.
-LARGE_MEMORY_ROWS = 400_000
+# A fast Mac removed 400,000 in 19.3 s; this keeps a threefold margin.
+LARGE_MEMORY_ROWS = 1_200_000
 # A helper whose client has gone stops its idle trim at the next row; one that
 # kept going would finish its 20 s step first.
 CLIENT_GONE_EXIT_S = 5
@@ -757,6 +758,9 @@ class TestCallerLocations(unittest.TestCase):
             trim = _read_message(proc)
             self.assertFalse(trim["result"]["withinLimit"], f"the trim must be cut short to leave idle work: {trim}")
             after_request = LARGE_MEMORY_ROWS - trim["result"]["trimmed"]
+            # An empty memory is itself above 1 MiB, so withinLimit false alone
+            # does not show the budget cut the request short: rows must be left.
+            self.assertGreater(after_request, 0, f"the request must be cut short with rows left: {trim}")
             self.assertEqual(rows_left(), after_request)
 
             # Nothing more is asked: the idle helper goes on trimming, in a
