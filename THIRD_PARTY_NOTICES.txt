@@ -102,10 +102,10 @@ PART 2. RUST CRATES
 -------------------
 
 Licenses used, with the number of crates under each:
-- MIT License (200)
+- MIT License (204)
 - Unicode License v3 (21)
 - ISC License (15)
-- Apache License 2.0 (8)
+- Apache License 2.0 (9)
 - BSD 3-Clause "New" or "Revised" License (3)
 - Community Data License Agreement Permissive 2.0 (2)
 - BSD 2-Clause "Simplified" License (1)
@@ -613,6 +613,7 @@ Used by:
 ================================================================================
 Apache License 2.0 (Apache-2.0)
 Used by:
+- constant_time_eq 0.6.2 (https://codeberg.org/cesarb/constant_time_eq)
 - ryu 1.0.23 (https://github.com/dtolnay/ryu)
 --------------------------------------------------------------------------------
 
@@ -898,7 +899,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Community Data License Agreement Permissive 2.0 (CDLA-Permissive-2.0)
 Used by:
 - webpki-roots 0.26.11 (https://github.com/rustls/webpki-roots)
-- webpki-roots 1.0.10 (https://github.com/rustls/webpki-roots)
+- webpki-roots 1.0.12 (https://github.com/rustls/webpki-roots)
 --------------------------------------------------------------------------------
 
 # Community Data License Agreement - Permissive - Version 2.0
@@ -1129,7 +1130,7 @@ Used by:
 ================================================================================
 ISC License (ISC)
 Used by:
-- rustls-webpki 0.103.16 (https://github.com/rustls/webpki)
+- rustls-webpki 0.103.17 (https://github.com/rustls/webpki)
 --------------------------------------------------------------------------------
 
 // Copyright 2022 Rafael Fernández López.
@@ -1149,7 +1150,7 @@ Used by:
 ================================================================================
 ISC License (ISC)
 Used by:
-- rustls-webpki 0.103.16 (https://github.com/rustls/webpki)
+- rustls-webpki 0.103.17 (https://github.com/rustls/webpki)
 --------------------------------------------------------------------------------
 
 // Copyright 2023 Daniel McCarney.
@@ -1250,7 +1251,7 @@ THIS SOFTWARE.
 ================================================================================
 ISC License (ISC)
 Used by:
-- rustls-webpki 0.103.16 (https://github.com/rustls/webpki)
+- rustls-webpki 0.103.17 (https://github.com/rustls/webpki)
 --------------------------------------------------------------------------------
 
 Except as otherwise noted, this project is licensed under the following
@@ -1625,7 +1626,7 @@ MIT License (MIT)
 Used by:
 - bitflags 1.3.2 (https://github.com/bitflags/bitflags)
 - bitflags 2.13.2 (https://github.com/bitflags/bitflags)
-- log 0.4.34 (https://github.com/rust-lang/log)
+- log 0.4.35 (https://github.com/rust-lang/log)
 - num-bigint 0.4.8 (https://github.com/rust-num/num-bigint)
 - num-complex 0.4.6 (https://github.com/rust-num/num-complex)
 - num-integer 0.1.47 (https://github.com/rust-num/num-integer)
@@ -1633,9 +1634,9 @@ Used by:
 - num-rational 0.4.2 (https://github.com/rust-num/num-rational)
 - num-traits 0.2.19 (https://github.com/rust-num/num-traits)
 - num 0.4.3 (https://github.com/rust-num/num)
-- regex-automata 0.4.18 (https://github.com/rust-lang/regex)
-- regex-syntax 0.8.11 (https://github.com/rust-lang/regex)
-- regex 1.13.1 (https://github.com/rust-lang/regex)
+- regex-automata 0.4.19 (https://github.com/rust-lang/regex)
+- regex-syntax 0.8.12 (https://github.com/rust-lang/regex)
+- regex 1.13.2 (https://github.com/rust-lang/regex)
 - serde_plain 1.0.2 (https://github.com/mitsuhiko/serde-plain)
 --------------------------------------------------------------------------------
 
@@ -1725,7 +1726,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- flate2 1.1.10 (https://github.com/rust-lang/flate2-rs)
+- flate2 1.1.11 (https://github.com/rust-lang/flate2-rs)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2014-2026 Alex Crichton
@@ -1758,7 +1759,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- either 1.18.0 (https://github.com/rayon-rs/either)
+- either 1.19.0 (https://github.com/rayon-rs/either)
 - itertools 0.14.0 (https://github.com/rust-itertools/itertools)
 --------------------------------------------------------------------------------
 
@@ -1795,7 +1796,7 @@ Used by:
 - bit-vec 0.6.3 (https://github.com/contain-rs/bit-vec)
 - heck 0.5.0 (https://github.com/withoutboats/heck)
 - unicode-normalization-alignments 0.1.12 (https://github.com/n1t0/unicode-normalization)
-- unicode-segmentation 1.13.3 (https://github.com/unicode-rs/unicode-segmentation)
+- unicode-segmentation 1.14.0 (https://github.com/unicode-rs/unicode-segmentation)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2015 The Rust Project Developers
@@ -1938,7 +1939,7 @@ THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- hashbrown 0.17.1 (https://github.com/rust-lang/hashbrown)
+- hashbrown 0.17.2 (https://github.com/rust-lang/hashbrown)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -1971,7 +1972,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- rustls 0.23.46 (https://github.com/rustls/rustls)
+- rustls 0.23.49 (https://github.com/rustls/rustls)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -2064,7 +2065,7 @@ SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- indexmap 2.14.2 (https://github.com/indexmap-rs/indexmap)
+- indexmap 2.15.0 (https://github.com/indexmap-rs/indexmap)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2016--2017
@@ -2097,7 +2098,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- equivalent 1.0.2 (https://github.com/indexmap-rs/equivalent)
+- equivalent 1.0.3 (https://github.com/indexmap-rs/equivalent)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2016--2023
@@ -2294,7 +2295,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- smallvec 1.16.2 (https://github.com/servo/rust-smallvec)
+- smallvec 1.16.6 (https://github.com/smallvec/smallvec)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2018 The Servo Project Developers
@@ -2327,7 +2328,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- ahash 0.8.12 (https://github.com/tkaitchuck/ahash)
+- ahash 0.8.17 (https://github.com/tkaitchuck/ahash)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2018 Tom Kaitchuck
@@ -2495,10 +2496,44 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- zeroize 1.9.0 (https://github.com/RustCrypto/utils)
+- zeroize 1.9.2 (https://github.com/RustCrypto/utils)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License (MIT)
+Used by:
+- getrandom 0.4.4 (https://github.com/rust-random/getrandom)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2018-2026 The rust-random Project Developers
+Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2561,12 +2596,45 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- tracing-attributes 0.1.31 (https://github.com/tokio-rs/tracing)
-- tracing-core 0.1.36 (https://github.com/tokio-rs/tracing)
-- tracing 0.1.44 (https://github.com/tokio-rs/tracing)
+- tracing-attributes 0.1.32 (https://github.com/tokio-rs/tracing)
+- tracing-core 0.1.37 (https://github.com/tokio-rs/tracing)
+- tracing 0.1.45 (https://github.com/tokio-rs/tracing)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2019 Tokio Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License (MIT)
+Used by:
+- zeroize_derive 1.5.0 (https://github.com/RustCrypto/utils)
+--------------------------------------------------------------------------------
+
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2629,7 +2697,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- memmap2 0.9.11 (https://github.com/RazrFalcon/memmap2-rs)
+- memmap2 0.9.12 (https://github.com/RazrFalcon/memmap2-rs)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2020 Yevhenii Reizner
@@ -2729,7 +2797,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- rustls-pki-types 1.15.1 (https://github.com/rustls/pki-types)
+- rustls-pki-types 1.16.0 (https://github.com/rustls/pki-types)
 --------------------------------------------------------------------------------
 
 Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
@@ -2793,7 +2861,7 @@ SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- libc 0.2.190 (https://github.com/rust-lang/libc)
+- libc 0.2.191 (https://github.com/rust-lang/libc)
 --------------------------------------------------------------------------------
 
 Copyright (c) The Rust Project Developers
@@ -2944,8 +3012,8 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- zerocopy-derive 0.8.60 (https://github.com/google/zerocopy)
-- zerocopy 0.8.60 (https://github.com/google/zerocopy)
+- zerocopy-derive 0.8.66 (https://github.com/google/zerocopy)
+- zerocopy 0.8.66 (https://github.com/google/zerocopy)
 --------------------------------------------------------------------------------
 
 Copyright 2023 The Fuchsia Authors
@@ -2979,7 +3047,8 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- utf8_iter 1.0.4 (https://github.com/hsivonen/utf8_iter)
+- utf8_iter 1.1.0 (https://github.com/hsivonen/utf8_iter)
+- utf_types 1.0.0 (https://github.com/hsivonen/utf_types)
 --------------------------------------------------------------------------------
 
 Copyright Mozilla Foundation
@@ -3072,7 +3141,7 @@ SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- crc32fast 1.5.2 (https://github.com/srijs/rust-crc32fast)
+- crc32fast 1.5.6 (https://github.com/srijs/rust-crc32fast)
 --------------------------------------------------------------------------------
 
 MIT License
@@ -3524,37 +3593,37 @@ MIT License (MIT)
 Used by:
 - candle-core 0.8.4 (https://github.com/huggingface/candle)
 - adler2 2.0.1 (https://github.com/oyvindln/adler2)
-- anyhow 1.0.104 (https://github.com/dtolnay/anyhow)
+- anyhow 1.0.105 (https://github.com/dtolnay/anyhow)
 - candle-nn 0.8.4 (https://github.com/huggingface/candle)
 - candle-transformers 0.8.4 (https://github.com/huggingface/candle)
 - curve25519-dalek-derive 0.1.1 (https://github.com/dalek-cryptography/curve25519-dalek)
 - dary_heap 0.3.9 (https://github.com/hanmertens/dary_heap)
 - displaydoc 0.2.7 (https://github.com/yaahc/displaydoc)
-- itoa 1.0.18 (https://github.com/dtolnay/itoa)
+- itoa 1.0.19 (https://github.com/dtolnay/itoa)
 - minimal-lexical 0.2.1 (https://github.com/Alexhuszagh/minimal-lexical)
 - monostate-impl 0.1.18 (https://github.com/dtolnay/monostate)
 - monostate 0.1.18 (https://github.com/dtolnay/monostate)
 - once_cell 1.21.4 (https://github.com/matklad/once_cell)
 - paste 1.0.15 (https://github.com/dtolnay/paste)
 - pastey 0.2.3 (https://github.com/as1100k/pastey)
-- pin-project-lite 0.2.17 (https://github.com/taiki-e/pin-project-lite)
+- pin-project-lite 0.2.19 (https://github.com/taiki-e/pin-project-lite)
 - proc-macro2 1.0.107 (https://github.com/dtolnay/proc-macro2)
 - quote 1.0.47 (https://github.com/dtolnay/quote)
 - rustversion 1.0.23 (https://github.com/dtolnay/rustversion)
 - seq-macro 0.3.6 (https://github.com/dtolnay/seq-macro)
-- serde 1.0.229 (https://github.com/serde-rs/serde)
-- serde_core 1.0.229 (https://github.com/serde-rs/serde)
-- serde_derive 1.0.229 (https://github.com/serde-rs/serde)
-- serde_json 1.0.151 (https://github.com/serde-rs/json)
+- serde 1.0.230 (https://github.com/serde-rs/serde)
+- serde_core 1.0.230 (https://github.com/serde-rs/serde)
+- serde_derive 1.0.230 (https://github.com/serde-rs/serde)
+- serde_json 1.0.157 (https://github.com/serde-rs/json)
 - syn 2.0.119 (https://github.com/dtolnay/syn)
-- syn 3.0.6 (https://github.com/dtolnay/syn)
+- syn 3.0.10 (https://github.com/dtolnay/syn)
 - thiserror-impl 1.0.69 (https://github.com/dtolnay/thiserror)
 - thiserror-impl 2.0.21 (https://github.com/dtolnay/thiserror)
 - thiserror 1.0.69 (https://github.com/dtolnay/thiserror)
 - thiserror 2.0.21 (https://github.com/dtolnay/thiserror)
-- typed-path 0.12.3 (https://github.com/chipsenkbeil/typed-path)
+- typed-path 0.13.0 (https://github.com/chipsenkbeil/typed-path)
 - ug 0.1.0 (https://github.com/LaurentMazare/ug)
-- unicode-ident 1.0.26 (https://github.com/dtolnay/unicode-ident)
+- unicode-ident 1.0.27 (https://github.com/dtolnay/unicode-ident)
 - zmij 1.0.23 (https://github.com/dtolnay/zmij)
 --------------------------------------------------------------------------------
 
@@ -3612,7 +3681,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- chrono 0.4.45 (https://github.com/chronotope/chrono)
+- chrono 0.4.46 (https://github.com/chronotope/chrono)
 --------------------------------------------------------------------------------
 
 Rust-chrono is dual-licensed under The MIT License [1] and
@@ -3680,8 +3749,8 @@ THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- tracing-core 0.1.36 (https://github.com/tokio-rs/tracing)
-- zip 9.0.5 (https://github.com/zip-rs/zip2)
+- tracing-core 0.1.37 (https://github.com/tokio-rs/tracing)
+- zip 9.9.0 (https://github.com/zip-rs/zip2)
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -3770,9 +3839,9 @@ THE SOFTWARE.
 MIT License (MIT)
 Used by:
 - aho-corasick 1.1.5 (https://github.com/BurntSushi/aho-corasick)
-- byteorder 1.5.0 (https://github.com/BurntSushi/byteorder)
-- memchr 2.8.3 (https://github.com/BurntSushi/memchr)
-- walkdir 2.5.0 (https://github.com/BurntSushi/walkdir)
+- byteorder 1.5.1 (https://github.com/BurntSushi/byteorder)
+- memchr 2.8.4 (https://github.com/BurntSushi/memchr)
+- walkdir 2.5.1 (https://github.com/BurntSushi/walkdir)
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -3801,7 +3870,8 @@ THE SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- nix 0.31.3 (https://github.com/nix-rust/nix)
+- nix 0.31.4 (https://github.com/nix-rust/nix)
+- nix 0.32.0 (https://github.com/nix-rust/nix)
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -4105,7 +4175,7 @@ SOFTWARE.
 ================================================================================
 MIT License (MIT)
 Used by:
-- hashlink 0.12.2 (https://github.com/djc/hashlink)
+- hashlink 0.12.3 (https://github.com/djc/hashlink)
 --------------------------------------------------------------------------------
 
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
@@ -4404,7 +4474,7 @@ Copyright notices are retained in src/* files where relevant.
 ================================================================================
 Mozilla Public License 2.0 (MPL-2.0)
 Used by:
-- tabmail-native-fts 0.12.5
+- tabmail-native-fts 0.12.6
 --------------------------------------------------------------------------------
 
 Mozilla Public License Version 2.0
@@ -4785,7 +4855,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 ================================================================================
 Unicode License v3 (Unicode-3.0)
 Used by:
-- unicode-ident 1.0.26 (https://github.com/dtolnay/unicode-ident)
+- unicode-ident 1.0.27 (https://github.com/dtolnay/unicode-ident)
 --------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -4832,26 +4902,26 @@ authorization of the copyright holder.
 ================================================================================
 Unicode License v3 (Unicode-3.0)
 Used by:
-- icu_collections 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_locale_core 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_normalizer 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_normalizer_data 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_properties 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_properties_data 2.3.0 (https://github.com/unicode-org/icu4x)
-- icu_provider 2.3.1 (https://github.com/unicode-org/icu4x)
+- icu_collections 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_locale_core 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_normalizer 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_normalizer_data 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_properties 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_properties_data 2.4.0 (https://github.com/unicode-org/icu4x)
+- icu_provider 2.4.0 (https://github.com/unicode-org/icu4x)
 - litemap 0.8.3 (https://github.com/unicode-org/icu4x)
 - potential_utf 0.1.6 (https://github.com/unicode-org/icu4x)
-- tinystr 0.8.4 (https://github.com/unicode-org/icu4x)
+- tinystr 0.8.5 (https://github.com/unicode-org/icu4x)
 - writeable 0.6.4 (https://github.com/unicode-org/icu4x)
 - yoke-derive 0.7.5 (https://github.com/unicode-org/icu4x)
 - yoke-derive 0.8.4 (https://github.com/unicode-org/icu4x)
 - yoke 0.7.5 (https://github.com/unicode-org/icu4x)
-- yoke 0.8.3 (https://github.com/unicode-org/icu4x)
+- yoke 0.8.4 (https://github.com/unicode-org/icu4x)
 - zerofrom-derive 0.1.8 (https://github.com/unicode-org/icu4x)
 - zerofrom 0.1.8 (https://github.com/unicode-org/icu4x)
 - zerotrie 0.2.5 (https://github.com/unicode-org/icu4x)
-- zerovec-derive 0.11.6 (https://github.com/unicode-org/icu4x)
-- zerovec 0.11.8 (https://github.com/unicode-org/icu4x)
+- zerovec-derive 0.11.7 (https://github.com/unicode-org/icu4x)
+- zerovec 0.11.9 (https://github.com/unicode-org/icu4x)
 --------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -4905,7 +4975,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 ================================================================================
 Unicode License Agreement - Data Files and Software (2016) (Unicode-DFS-2016)
 Used by:
-- regex-syntax 0.8.11 (https://github.com/rust-lang/regex)
+- regex-syntax 0.8.12 (https://github.com/rust-lang/regex)
 --------------------------------------------------------------------------------
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
