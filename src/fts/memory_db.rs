@@ -1183,8 +1183,6 @@ pub fn open_memory_writer_connection(db_path: &Path) -> anyhow::Result<Connectio
     Ok(conn)
 }
 
-/// Read memory entries around a given timestamp (±tolerance_ms)
-/// Returns full conversation content for entries within the time window
 /// `readSources` for memory hits: each memId's `content`, the column a memory snippet is taken from,
 /// found by its rowid in `memory_ids`. One read transaction; the reply is `db::bounded_sources`'s.
 pub fn read_memory_sources(conn: &Connection, mem_ids: &[&str], max_units: usize) -> anyhow::Result<Value> {
@@ -1206,6 +1204,8 @@ pub fn read_memory_sources(conn: &Connection, mem_ids: &[&str], max_units: usize
     Ok(reply)
 }
 
+/// Read memory entries around a given timestamp (±tolerance_ms)
+/// Returns full conversation content for entries within the time window
 pub fn memory_read_by_timestamp(
     conn: &Connection,
     timestamp_ms: i64,
@@ -3557,6 +3557,45 @@ pub(crate) mod tests {
         let snippet = search("plan", serde_json::json!({ "ignoreDate": true, "marks": true, "previewChars": 3 }))[0]["snippet"].clone();
         let whole = marked[0]["snippet"].as_str().unwrap();
         assert_eq!(snippet, format!("{}…", whole.chars().take(3).collect::<String>()).as_str());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hybrid path marks as the keyword path does: the candidates write the marks they are given,
+    /// and a search with the model (the path the add-on takes once turns have vectors) asks for them
+    /// with `marks` and only then.
+    #[test]
+    fn memory_hybrid_search_marks_matches_with_controls_only_when_asked() {
+        let (dir, mut conn) = temp_memory_db("hybrid-marks");
+        let now = chrono::Utc::now().timestamp_millis();
+        let rows: Vec<Value> = (0..24).map(|i| {
+            let content = if i < 4 { format!("the quarterly budget plan, item {i}") } else { format!("rain tomorrow and the weather, note {i}") };
+            serde_json::json!({ "memId": format!("turn:{i}"), "role": "session", "content": content, "sessionId": "persistent_chat", "turnIndex": i, "dateMs": now - i })
+        }).collect();
+        let engine = embedding_engine();
+        memory_index_batch(&mut conn, &rows, engine.as_ref()).unwrap();
+        let marked = memory_search_fts_candidates(&conn, "budget", None, None, 100, SnippetMarks::Controls).unwrap();
+        let plain = memory_search_fts_candidates(&conn, "budget", None, None, 100, SnippetMarks::Brackets).unwrap();
+        assert_eq!(marked.len(), 4);
+        for (m, p) in marked.iter().zip(&plain) {
+            assert!(m.snippet.contains("\u{1}budget\u{2}") && !m.snippet.contains("[budget]"), "{:?}", m.snippet);
+            assert_eq!(m.snippet.replace('\u{1}', "[").replace('\u{2}', "]"), p.snippet);
+        }
+        let Some(engine) = engine else {
+            println!("memory_hybrid_search_marks_matches_with_controls_only_when_asked: model not loaded, hybrid search skipped");
+            drop(conn);
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        let search = |params: Value| -> Vec<String> {
+            memory_search(&conn, "budget", &params, &SynonymLookup::new(), Some(&engine)).unwrap()
+                .iter().filter_map(|r| r["snippet"].as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect()
+        };
+        let marked = search(serde_json::json!({ "ignoreDate": true, "marks": true }));
+        let plain = search(serde_json::json!({ "ignoreDate": true }));
+        assert_eq!((marked.len(), plain.len()), (4, 4));
+        assert!(marked.iter().all(|s| s.contains("\u{1}budget\u{2}") && !s.contains("[budget]")), "{marked:?}");
+        assert!(plain.iter().all(|s| s.contains("[budget]") && !s.contains('\u{1}')), "{plain:?}");
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

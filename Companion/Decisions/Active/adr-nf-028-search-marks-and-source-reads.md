@@ -16,14 +16,16 @@ cannot tell from brackets in the text itself, nor a cut from the text's own end.
 
 1. **`marks: true`** on `search` and `memorySearch`: `snippet()` marks a match with U+0001 and U+0002
    instead of `[` and `]`, in every path (keyword only, and the hybrid relevance and date sorts). With
-   `previewChars`, a memory result's `content` or `snippet` that was cut ends with `…`, the ellipsis
-   `snippet()` writes. Without the option, or with any value but `true`, every reply is as before.
+   `previewChars`, a memory result's `content` or `snippet` that was cut is its first `previewChars`
+   characters followed by `…`, the ellipsis `snippet()` writes. Without the option, or with any value but `true`, every reply is as before.
 2. **`readSources`** (reader): `{ msgIds: [...], maxUnits }` or `{ memIds: [...], maxUnits }`, exactly
    one of the two lists, at most `READ_SOURCES_MAX_IDS` (100) ids, `maxUnits` a positive integer of at
    most `READ_SOURCES_MAX_UNITS` (100,000). It answers `{ ok, results, next }`, one result per id in
    request order:
-   - an email hit: `msgId` and the columns its snippet can come from (`subject, from_, to_, cc, bcc,
-     body, attachmentNames`), read as `getMessageByMsgId` reads them;
+   - an email hit: `msgId` and the other columns its snippet can come from (`subject, from_, to_, cc,
+     bcc, body, attachmentNames`), read as `getMessageByMsgId` reads them. `msgId` is an indexed column
+     too, so a free search term can match it and the snippet can be cut from it: the result's `msgId` is
+     one of its sources;
    - a memory hit: `memId` and `content`, found by its rowid in `memory_ids`;
    - `missing: true` when the id is not indexed (removed since the search);
    - `tooLong: true`, with no text, when the hit's columns hold more than `maxUnits` UTF-16 units

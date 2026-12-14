@@ -2188,7 +2188,8 @@ pub fn get_message_by_msgid(conn: &Connection, msg_id: &str) -> anyhow::Result<O
     })))
 }
 
-/// The columns a search snippet is taken from (`snippet(..., -1, ...)` reads any of them).
+/// The columns besides `msgId` a search snippet is taken from (`snippet(..., -1, ...)` reads any of them).
+/// `msgId` is indexed too and can be a snippet's source; each result carries it as its id.
 const SOURCE_COLUMNS: [&str; 7] = ["subject", "from_", "to_", "cc", "bcc", "body", "attachmentNames"];
 
 /// `readSources` for email hits: each msgId's snippet columns, read as `get_message_by_msgid`
