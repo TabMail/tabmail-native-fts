@@ -236,3 +236,7 @@ archives of any size.
 ## ADR-NF-027: Releases Are Built Unsigned and Attested in This Repository
 
 - **[Full ADR](Companion/Decisions/Active/adr-nf-027-releases-are-built-unsigned-and-attested-here.md)** — release build / `build-unsigned.yml` / tag push / attestation / `gh attestation verify` / `check-release-tag.py` / `check-release-artifacts.py` / `-unsigned` assets / pre-release: a `vX.Y.Z` tag on `main` matching `Cargo.toml` and `HOST_VERSION` builds macOS universal, Windows and Linux in jobs with no secret, environment or cache (exact labels, exact `rustc -V`, `--locked`, both checks); a separate job that builds nothing checks the three binaries against each build job's reported SHA-256, attests them and the notices, and publishes the pre-release. Signing and publishing stay in a private run that verifies the attestation first.
+
+## ADR-NF-028: Search Marks on Request, and a Source Read for a Result Page
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-028-search-marks-and-source-reads.md)** — `marks: true` on `search` / `memorySearch` (U+0001/U+0002 match marks in every path; a `previewChars` cut ends with `…`); reader RPC `readSources { msgIds | memIds, maxUnits }` → `{ ok, results, next }` (snippet columns per hit, `missing`, `tooLong` past `maxUnits` UTF-16 units, results under `READ_SOURCES_REPLY_MAX_BYTES` 768 KiB with `next`); capability `excerptSourcesV1`; for the add-on's privacy filter of search excerpts.

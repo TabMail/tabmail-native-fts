@@ -62,6 +62,9 @@ Native messaging host for full-text search + semantic search. Communicates with 
 
 ## Recent Discoveries
 
+### 2026-12-14
+- Added reader RPC `readSources { msgIds | memIds, maxUnits }` and the `marks: true` option on `search`/`memorySearch` (capability `excerptSourcesV1`, ADR-NF-028): marks are U+0001/U+0002 via `SnippetMarks` (threaded into every snippet query, hybrid candidates included); a marked `previewChars` cut ends with `…`; `readSources` answers per id the snippet columns (email: as `getMessageByMsgId` reads them; memory: `content` by `memory_ids` rowid), `missing`, or `tooLong` past `maxUnits` UTF-16 units, and stops before `READ_SOURCES_REPLY_MAX_BYTES` with `next`.
+
 ### 2026-12-04
 - `scripts/check-update-signing-policy.py` also checks the policy's promotion dates. It runs in the tests and in every tag build. A policy with a pending key must have `pendingSignerPromotionNotBefore`. A promoted policy that keeps that date must have `signerPromotedAt` at or after it, unless an `earlySignerPromotion` record has a `notBefore` naming that same date. A record from an earlier rotation excuses nothing. A bridge policy's not-before must be its own rotation's: later than the `signerPromotedAt` it keeps from the previous promotion, and not the date a kept `earlySignerPromotion` record names. Times are UTC (`…T…Z`) and are compared as times. The release-helpers manifest-only run's promotion keeps the bridge's not-before date; the older Mac promotion script deleted it.
 

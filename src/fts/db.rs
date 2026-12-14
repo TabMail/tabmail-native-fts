@@ -1251,10 +1251,10 @@ fn search_rows(
     let query_blob = f32_vec_to_blob(&query_embedding);
     let found = match sort {
         SearchSort::Relevance => {
-            relevance_candidates(conn, &fts_query, &query_blob, from_ts, to_ts, eligible_rowids.as_ref(), limit, known_years)?
+            relevance_candidates(conn, &fts_query, &query_blob, from_ts, to_ts, eligible_rowids.as_ref(), limit, known_years, SnippetMarks::from_params(params))?
         }
         SearchSort::DateDesc | SearchSort::DateAsc => {
-            date_window_candidates(conn, &fts_query, &query_blob, from_ts, to_ts, eligible_rowids.as_ref(), sort, limit as usize, known_years)?
+            date_window_candidates(conn, &fts_query, &query_blob, from_ts, to_ts, eligible_rowids.as_ref(), sort, limit as usize, known_years, SnippetMarks::from_params(params))?
         }
     };
 
@@ -1336,12 +1336,13 @@ fn relevance_candidates(
     eligible: Option<&HashSet<i64>>,
     limit: i64,
     known_years: &HashSet<i32>,
+    marks: SnippetMarks,
 ) -> anyhow::Result<Option<HybridFound>> {
     let candidate_limit = limit * config::hybrid::CANDIDATE_MULTIPLIER;
 
     // --- FTS5 candidates (across all year shards) ---
     let fts_candidates = if !fts_query.is_empty() {
-        search_fts_candidates(conn, fts_query, from_ts, to_ts, candidate_limit, SearchSort::Relevance, known_years)?
+        search_fts_candidates(conn, fts_query, from_ts, to_ts, candidate_limit, SearchSort::Relevance, known_years, marks)?
     } else {
         vec![]
     };
@@ -1400,6 +1401,7 @@ fn date_window_candidates(
     sort: SearchSort,
     limit: usize,
     known_years: &HashSet<i32>,
+    marks: SnippetMarks,
 ) -> anyhow::Result<Option<HybridFound>> {
     let pool = config::hybrid::DATE_SORT_POOL;
     let newest_first = sort == SearchSort::DateDesc;
@@ -1429,7 +1431,7 @@ fn date_window_candidates(
         let rows = if fts_query.is_empty() {
             vec![]
         } else {
-            search_fts_candidates(conn, fts_query, lower(lo), upper(hi), pool, sort, known_years)?
+            search_fts_candidates(conn, fts_query, lower(lo), upper(hi), pool, sort, known_years, marks)?
         };
         let (first, last) = (rows.first().map(|c| c.date_ms), rows.last().map(|c| c.date_ms));
         let (edge, in_window) = match (first, last) {
@@ -1548,6 +1550,7 @@ fn search_fts_only(
     } else {
         None
     };
+    let (open, close) = SnippetMarks::from_params(params).sql();
 
     // Build single UNION ALL query across all year shards (avoids sequential per-shard overhead).
     // Numbered params reused across UNION branches: ?1=fts_query, optional ?2/?3=dates, ?N=limit.
@@ -1561,13 +1564,15 @@ fn search_fts_only(
         let table = fts_table_name(year);
         let mut sq = format!(
             r#"SELECT fts.msgId, fts.from_, fts.subject, meta.dateMs, meta.hasAttachments,
-                snippet({table}, -1, '[', ']', '…', {st}) AS snippet,
+                snippet({table}, -1, {open}, {close}, '…', {st}) AS snippet,
                 bm25({table}, 0.0, 5.0, 3.0, 2.0, 1.0, 1.0, 1.0, 3.0) AS rank
             FROM {table} fts
             JOIN message_meta meta ON fts.rowid = meta.rowid
             WHERE {table} MATCH ?1"#,
             table = table,
             st = config::sqlite::SEARCH_SNIPPET_TOKENS,
+            open = open,
+            close = close,
         );
         if let Some(p) = from_param {
             sq.push_str(&format!(" AND meta.dateMs >= ?{p}"));
@@ -1632,6 +1637,7 @@ fn keyword_order(sort: SearchSort) -> &'static str {
 
 /// Get FTS5 candidates with full metadata for hybrid merge using a single UNION ALL query, the first
 /// `limit` in `sort` order.
+#[allow(clippy::too_many_arguments)]
 fn search_fts_candidates(
     conn: &Connection,
     fts_query: &str,
@@ -1640,10 +1646,12 @@ fn search_fts_candidates(
     limit: i64,
     sort: SearchSort,
     known_years: &HashSet<i32>,
+    marks: SnippetMarks,
 ) -> anyhow::Result<Vec<FtsCandidate>> {
     if known_years.is_empty() {
         return Ok(vec![]);
     }
+    let (open, close) = marks.sql();
 
     // Build single UNION ALL query: ?1=fts_query (reused), optional ?2/?3=dates, ?N=limit.
     let mut next_param = 2usize;
@@ -1656,13 +1664,15 @@ fn search_fts_candidates(
         let table = fts_table_name(year);
         let mut sq = format!(
             r#"SELECT fts.rowid, fts.msgId, fts.from_, fts.subject, meta.dateMs, meta.hasAttachments,
-                snippet({table}, -1, '[', ']', '…', {st}) AS snippet,
+                snippet({table}, -1, {open}, {close}, '…', {st}) AS snippet,
                 bm25({table}, 0.0, 5.0, 3.0, 2.0, 1.0, 1.0, 1.0, 3.0) AS rank
             FROM {table} fts
             JOIN message_meta meta ON fts.rowid = meta.rowid
             WHERE {table} MATCH ?1"#,
             table = table,
             st = config::sqlite::SEARCH_SNIPPET_TOKENS,
+            open = open,
+            close = close,
         );
         if let Some(p) = from_param {
             sq.push_str(&format!(" AND meta.dateMs >= ?{p}"));
@@ -1708,6 +1718,29 @@ fn search_fts_candidates(
 
     let candidates: Vec<FtsCandidate> = rows.collect::<Result<Vec<_>, _>>()?;
     Ok(candidates)
+}
+
+/// How `snippet()` marks a match. Brackets by default; with the request's `marks: true`, U+0001 and
+/// U+0002, which a caller can tell from the text's own brackets (it finds the excerpt in the hit's
+/// source read through `readSources`). Without the option every reply is as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnippetMarks {
+    Brackets,
+    Controls,
+}
+
+impl SnippetMarks {
+    pub(crate) fn from_params(params: &Value) -> Self {
+        if params.get("marks").and_then(|v| v.as_bool()) == Some(true) { Self::Controls } else { Self::Brackets }
+    }
+
+    /// `snippet()`'s open and close arguments, as SQL expressions.
+    pub(crate) fn sql(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Brackets => ("'['", "']'"),
+            Self::Controls => ("char(1)", "char(2)"),
+        }
+    }
 }
 
 /// A search's positive `limit`, at most `SEARCH_LIMIT_MAX`: past it, the vector candidates the search
@@ -2153,6 +2186,70 @@ pub fn get_message_by_msgid(conn: &Connection, msg_id: &str) -> anyhow::Result<O
         "parsedIcsAttachments": parsed_ics.unwrap_or_default(),
         "dateMs": date_ms
     })))
+}
+
+/// The columns besides `msgId` a search snippet is taken from (`snippet(..., -1, ...)` reads any of them).
+/// `msgId` is indexed too and can be a snippet's source; each result carries it as its id.
+const SOURCE_COLUMNS: [&str; 7] = ["subject", "from_", "to_", "cc", "bcc", "body", "attachmentNames"];
+
+/// `readSources` for email hits: each msgId's snippet columns, read as `get_message_by_msgid`
+/// reads them, so a caller can find a search snippet in the text it came from. One read
+/// transaction. See `bounded_sources` for the reply.
+pub fn read_email_sources(conn: &Connection, msg_ids: &[&str], max_units: usize) -> anyhow::Result<Value> {
+    let tx = conn.unchecked_transaction()?;
+    let reply = bounded_sources(msg_ids, "msgId", |msg_id| {
+        let Some(row) = get_message_by_msgid(&tx, msg_id)? else { return Ok(None) };
+        let mut source = serde_json::Map::new();
+        for column in SOURCE_COLUMNS {
+            source.insert(column.to_string(), row.get(column).cloned().unwrap_or(Value::String(String::new())));
+        }
+        Ok(Some(source))
+    }, max_units)?;
+    drop(tx);
+    Ok(reply)
+}
+
+/// A `readSources` reply: `{ ok, results, next }`. Each result, in request order, is the id under
+/// `id_key` with its text columns (`read` gives them), or `missing: true` when the id is not indexed,
+/// or `tooLong: true` when its columns hold more than `max_units` UTF-16 units together (no text).
+/// Results stop before their serialized size passes `READ_SOURCES_REPLY_MAX_BYTES`; `next` is then
+/// the index of the first id not answered (the caller asks again from it), else null. The first
+/// result always fits (`READ_SOURCES_MAX_UNITS`).
+pub(crate) fn bounded_sources(
+    ids: &[&str],
+    id_key: &str,
+    mut read: impl FnMut(&str) -> anyhow::Result<Option<serde_json::Map<String, Value>>>,
+    max_units: usize,
+) -> anyhow::Result<Value> {
+    let mut results = Vec::with_capacity(ids.len());
+    let mut bytes = 0usize;
+    let mut next = Value::Null;
+    for (index, id) in ids.iter().enumerate() {
+        let mut result = serde_json::Map::new();
+        result.insert(id_key.to_string(), Value::String((*id).to_string()));
+        match read(id)? {
+            None => {
+                result.insert("missing".into(), Value::Bool(true));
+            }
+            Some(source) => {
+                let units: usize = source.values().filter_map(|v| v.as_str()).map(|t| t.encode_utf16().count()).sum();
+                if units > max_units {
+                    result.insert("tooLong".into(), Value::Bool(true));
+                } else {
+                    result.extend(source);
+                }
+            }
+        }
+        let result = Value::Object(result);
+        let size = serde_json::to_string(&result)?.len() + 1;
+        if !results.is_empty() && bytes + size > config::sqlite::READ_SOURCES_REPLY_MAX_BYTES {
+            next = Value::from(index);
+            break;
+        }
+        bytes += size;
+        results.push(result);
+    }
+    Ok(serde_json::json!({ "ok": true, "results": results, "next": next }))
 }
 
 /// Each msgId's stored `hasAttachments` flag, in request order: true / false, or null when the
@@ -3909,7 +4006,7 @@ pub(crate) mod tests {
         rows.push(by_body);
         index_batch(&mut conn, &rows, None, &mut known_years).unwrap();
 
-        let candidates = search_fts_candidates(&conn, "quarterly", None, None, 50, SearchSort::Relevance, &known_years).unwrap();
+        let candidates = search_fts_candidates(&conn, "quarterly", None, None, 50, SearchSort::Relevance, &known_years, SnippetMarks::Brackets).unwrap();
         assert_eq!(candidates.len(), 2);
         let rank_of = |id: &str| candidates.iter().find(|c| c.msg_id == id).unwrap().rank;
         assert!(
@@ -5776,7 +5873,7 @@ pub(crate) mod tests {
         // Indexed oldest first: the oldest have the lowest rowids.
         let rows: Vec<Value> = (0..12).rev().map(|i| email_row(&format!("acc:/:budget-{i}"), "Budget", "the quarterly budget", now - i * hour)).collect();
         index_batch(&mut conn, &rows, None, &mut known_years).unwrap();
-        let mut ids: Vec<String> = search_fts_candidates(&conn, "budget", None, None, 4, SearchSort::Relevance, &known_years).unwrap().into_iter().map(|c| c.msg_id).collect();
+        let mut ids: Vec<String> = search_fts_candidates(&conn, "budget", None, None, 4, SearchSort::Relevance, &known_years, SnippetMarks::Brackets).unwrap().into_iter().map(|c| c.msg_id).collect();
         ids.sort();
         assert_eq!(ids, ["acc:/:budget-0", "acc:/:budget-1", "acc:/:budget-2", "acc:/:budget-3"]);
     }
@@ -5791,7 +5888,7 @@ pub(crate) mod tests {
         let row = email_row("acc:/:quasarmarker", "Penguin", "The penguin walks across the ice and eats fish.", mid_year_ms());
         index_batch(&mut conn, &[row], Some(&engine), &mut known_years).unwrap();
         let fts_query = build_fts_match(Some(q), QUERY_COLUMNS, true, &SynonymLookup::new());
-        let candidates = search_fts_candidates(&conn, &fts_query, None, None, 100, SearchSort::Relevance, &known_years).unwrap();
+        let candidates = search_fts_candidates(&conn, &fts_query, None, None, 100, SearchSort::Relevance, &known_years, SnippetMarks::Brackets).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].rank, 0.0);
         let params = serde_json::json!({ "ignoreDate": true, "limit": 100 });
@@ -6155,7 +6252,7 @@ pub(crate) mod tests {
             index_batch(&mut conn, &rows, None, &mut known_years).unwrap();
             // The weak row is the last of the 4,096 keyword matches, and still a match.
             let fts_query = build_fts_match(Some("budget"), QUERY_COLUMNS, true, &SynonymLookup::new());
-            let all = search_fts_candidates(&conn, &fts_query, None, None, 4096, SearchSort::Relevance, &known_years).unwrap();
+            let all = search_fts_candidates(&conn, &fts_query, None, None, 4096, SearchSort::Relevance, &known_years, SnippetMarks::Brackets).unwrap();
             assert_eq!(all.len(), 4096);
             assert_eq!(all.last().unwrap().msg_id, "acc:/:weak");
             assert!(crate::fts::hybrid::bm25_rank_to_score(all.last().unwrap().rank) * config::hybrid::EMAIL_TEXT_WEIGHT >= config::hybrid::MIN_SCORE);
@@ -6238,7 +6335,7 @@ pub(crate) mod tests {
             assert_eq!(vec_count(&conn), 1, "one vector keeps the search hybrid");
             // The weak match is past the best 4,096 by keyword.
             let fts_query = build_fts_match(Some("budget"), QUERY_COLUMNS, true, &SynonymLookup::new());
-            let best = search_fts_candidates(&conn, &fts_query, None, None, config::hybrid::DATE_SORT_POOL, SearchSort::Relevance, &known_years).unwrap();
+            let best = search_fts_candidates(&conn, &fts_query, None, None, config::hybrid::DATE_SORT_POOL, SearchSort::Relevance, &known_years, SnippetMarks::Brackets).unwrap();
             assert!(best.iter().all(|c| c.msg_id != "acc:/:weak"));
             let params = serde_json::json!({ "ignoreDate": true, "limit": 100, "sort": sort });
             let hybrid = search(&conn, "budget", &params, &SynonymLookup::new(), Some(&engine), &known_years).unwrap();
@@ -6989,4 +7086,123 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&profile);
     }
 
+
+    /// With `marks`, a search marks its matches with U+0001/U+0002, so a caller can tell a mark from
+    /// the text's own brackets, by keyword alone and in every hybrid sort; without it, brackets as
+    /// before.
+    #[test]
+    fn search_marks_matches_with_controls_only_when_asked() {
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("marks");
+        let now = chrono::Utc::now().timestamp_millis();
+        let engine = crate::fts::memory_db::tests::embedding_engine();
+        let rows = [
+            email_row("acc:/:one", "[Draft] budget", "the [quarterly] budget review", now),
+            email_row("acc:/:two", "Lunch", "the budget for lunch", now - 1_000),
+        ];
+        index_batch(&mut conn, &rows, engine.as_ref(), &mut known_years).unwrap();
+        let snippets = |params: Value, engine: Option<&EmbeddingEngine>| -> Vec<String> {
+            let results = search(&conn, "budget", &params, &SynonymLookup::new(), engine, &known_years).unwrap();
+            assert_eq!(results.len(), 2, "{params}");
+            results.iter().map(|r| r["snippet"].as_str().unwrap().to_string()).collect()
+        };
+        let mut engines = vec![None];
+        if engine.is_some() {
+            engines.push(engine.as_ref());
+        }
+        for engine in engines {
+            for sort in ["relevance", "date_desc", "date_asc"] {
+                let plain = snippets(serde_json::json!({ "ignoreDate": true, "sort": sort }), engine);
+                let marked = snippets(serde_json::json!({ "ignoreDate": true, "sort": sort, "marks": true }), engine);
+                let not_marked = snippets(serde_json::json!({ "ignoreDate": true, "sort": sort, "marks": "yes" }), engine);
+                assert_eq!(not_marked, plain, "{sort}");
+                for (p, m) in plain.iter().zip(&marked) {
+                    assert!(p.contains("[budget]") && !p.contains('\u{1}'), "{sort} {p:?}");
+                    assert!(m.contains("\u{1}budget\u{2}") && !m.contains("[budget]"), "{sort} {m:?}");
+                    assert_eq!(m.replace('\u{1}', "[").replace('\u{2}', "]"), *p, "{sort}");
+                }
+                assert!(marked.iter().any(|m| m.contains("[quarterly]") || m.contains("[Draft]")), "the text's own brackets stay: {marked:?}");
+            }
+        }
+        let candidates = search_fts_candidates(&conn, "budget", None, None, 10, SearchSort::Relevance, &known_years, SnippetMarks::Controls).unwrap();
+        assert!(candidates.iter().all(|c| c.snippet.contains("\u{1}budget\u{2}")));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// `readSources` returns each hit's snippet columns as stored, in request order; a hit that is not
+    /// indexed is `missing`, and one whose columns hold more than `maxUnits` UTF-16 units together is
+    /// `tooLong`, with no text.
+    #[test]
+    fn read_email_sources_returns_each_hits_columns_or_why_not() {
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("sources");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut named = email_row("acc:/:named", "Report", "see the attached [file]", now);
+        named["to"] = Value::from("to@example.com");
+        named["attachmentNames"] = Value::from("Report.pdf");
+        // Ten emoji: 20 UTF-16 units, 10 characters.
+        let wide = email_row("acc:/:wide", "", &"😀".repeat(10), now);
+        index_batch(&mut conn, &[named, wide], None, &mut known_years).unwrap();
+        let stored = get_message_by_msgid(&conn, "acc:/:named").unwrap().unwrap();
+        let reply = read_email_sources(&conn, &["acc:/:wide", "acc:/:gone", "acc:/:named"], 30_000).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["next"], Value::Null);
+        let results = reply["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[1], serde_json::json!({ "msgId": "acc:/:gone", "missing": true }));
+        let mut expected = serde_json::Map::new();
+        expected.insert("msgId".into(), Value::from("acc:/:named"));
+        for column in SOURCE_COLUMNS {
+            expected.insert(column.into(), stored[column].clone());
+        }
+        assert_eq!(results[2], Value::Object(expected));
+        assert_eq!(results[2]["attachmentNames"], "Report.pdf");
+        assert_eq!(results[2]["body"], "see the attached [file]");
+        // Counted in UTF-16 units over every column: the wide hit is 20 + its sender's units.
+        let units: usize = SOURCE_COLUMNS.iter().map(|c| results[0][*c].as_str().unwrap().encode_utf16().count()).sum();
+        assert!(results[0]["body"].as_str().unwrap().chars().count() == 10 && units > 20);
+        assert_eq!(read_email_sources(&conn, &["acc:/:wide"], units).unwrap()["results"][0]["body"], "😀".repeat(10));
+        assert_eq!(read_email_sources(&conn, &["acc:/:wide"], units - 1).unwrap()["results"][0], serde_json::json!({ "msgId": "acc:/:wide", "tooLong": true }));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// A `readSources` reply stops before its results pass the reply budget, so it stays under
+    /// Thunderbird's 1 MiB cap; `next` names the first hit not answered, and asking from it goes on.
+    #[test]
+    fn read_email_sources_stops_at_the_reply_budget() {
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("sources-budget");
+        let now = chrono::Utc::now().timestamp_millis();
+        let max = config::sqlite::READ_SOURCES_MAX_UNITS as usize;
+        // Control characters: JSON writes each in 6 bytes, the most a UTF-16 unit takes.
+        let body = "\u{1}".repeat(max - 100);
+        let rows: Vec<Value> = (0..4).map(|i| email_row(&format!("acc:/:{i}"), "", &body, now)).collect();
+        index_batch(&mut conn, &rows, None, &mut known_years).unwrap();
+        let ids: Vec<String> = (0..4).map(|i| format!("acc:/:{i}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let budget = config::sqlite::READ_SOURCES_REPLY_MAX_BYTES;
+        let mut from = 0;
+        let mut answered = Vec::new();
+        while from < ids.len() {
+            let reply = read_email_sources(&conn, &ids[from..], max).unwrap();
+            let results = reply["results"].as_array().unwrap();
+            assert!(!results.is_empty(), "one hit always fits");
+            let bytes: usize = results.iter().map(|r| serde_json::to_string(r).unwrap().len() + 1).sum();
+            assert!(bytes <= budget, "{bytes}");
+            assert!(serde_json::to_string(&reply).unwrap().len() < 1024 * 1024);
+            answered.extend(results.iter().map(|r| r["msgId"].as_str().unwrap().to_string()));
+            match reply["next"].as_u64() {
+                Some(next) => {
+                    assert_eq!(next as usize, results.len());
+                    // The next hit would have passed the budget.
+                    let one = serde_json::to_string(&read_email_sources(&conn, &ids[from + results.len()..][..1], max).unwrap()["results"][0]).unwrap().len() + 1;
+                    assert!(bytes + one > budget);
+                    from += next as usize;
+                }
+                None => from = ids.len(),
+            }
+        }
+        assert_eq!(answered, ids);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
 }
