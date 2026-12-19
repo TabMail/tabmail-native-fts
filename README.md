@@ -185,6 +185,13 @@ in `DECISIONS.md`. Helpers with this support advertise `capabilities.memoryPrevi
 and those whose dated memory search filters by date before taking its limit advertise
 `capabilities.memoryFilterBeforeLimitV1` (ADR-NF-018).
 
+### Memory search by keyed ids
+
+`memorySearch` takes an optional `ids`, the keyed ids (10 lower-case letters and digits) of the value
+a user searched. Each is also searched as an exact word, so rows that store the value as a token
+(`[CODE_<id>]`) are found too. The vector side searches the query alone, an empty query ignores
+`ids`, and a query that keeps a capital `NOT` searches without them. See ADR-NF-030.
+
 ### Result limits
 
 A `search` or `memorySearch` with a query returns at most 512 results, whatever `limit` it is

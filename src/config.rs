@@ -116,6 +116,12 @@ pub mod sqlite {
     /// an error (#22). Well below 256, to leave room for the groups and column filters around
     /// them; an exclusion past it is left out of the query.
     pub const SEARCH_MAX_KEPT_NOTS: usize = 100;
+    /// Keyed ids a `memorySearch` takes in `ids` (the ids of the value a user searched, one per
+    /// kind); the rest are left out. Enough for several values at every kind, and it keeps the
+    /// keyword expression small whatever a caller sends.
+    pub const MEMORY_SEARCH_MAX_IDS: usize = 100;
+    /// A keyed id: 10 lower-case letters and digits (Crockford base32 is a subset).
+    pub const MEMORY_SEARCH_ID_LENGTH: usize = 10;
     pub const SEARCH_SNIPPET_TOKENS: i64 = 16;
     pub const SEARCH_DEBUG_SAMPLE_LIMIT: i64 = 10;
     pub const QUERY_BY_DATE_RANGE_DEFAULT_LIMIT: i64 = 1000;

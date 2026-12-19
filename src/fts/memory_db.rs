@@ -589,9 +589,9 @@ fn memory_search_rows(
 
     // By keyword without the model, and for a query that excludes a word: the vector leg would return
     // the nearest by meaning, the excluded entries among them (issue #21).
-    let fts_query = build_fts_match(Some(query), &[], true, synonyms);
+    let typed_query = build_fts_match(Some(query), &[], true, synonyms);
     let engine = match engine {
-        Some(e) if !super::db::query_excludes(&fts_query) => e,
+        Some(e) if !super::db::query_excludes(&typed_query) => e,
         _ => return memory_search_fts_only(conn, query, params, synonyms, ignore_date, limit),
     };
 
@@ -607,6 +607,8 @@ fn memory_search_rows(
     };
 
     let candidate_limit = limit * config::hybrid::CANDIDATE_MULTIPLIER;
+    // The keyword leg also finds the ids the caller sent; the vector leg searches the query alone.
+    let fts_query = with_search_ids(typed_query, params);
 
     // --- FTS5 candidates ---
     log::info!(
@@ -692,6 +694,41 @@ fn memory_search_rows(
         vec_candidates.len()
     );
     Ok(results)
+}
+
+/// The search's ids (`params.ids`): the keyed ids of the value a user searched (ADR-NF-030: stored AI text
+/// holds `[KIND_id]` where the value was, and the tokenizer indexes the id as a word). Only strings of
+/// `MEMORY_SEARCH_ID_LENGTH` ASCII lower-case letters and digits are taken, at most
+/// `MEMORY_SEARCH_MAX_IDS`, each once; anything else is left out. An older helper ignores the field.
+fn search_ids(params: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in params.get("ids").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
+        let valid = id.len() == config::sqlite::MEMORY_SEARCH_ID_LENGTH && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
+        if valid && !ids.iter().any(|x| x == id) {
+            ids.push(id.to_string());
+        }
+        if ids.len() == config::sqlite::MEMORY_SEARCH_MAX_IDS {
+            break;
+        }
+    }
+    ids
+}
+
+/// A memory search's keyword expression: the query's, ORed with each of the search's ids as an exact
+/// word (no prefix star, so an id never finds a longer word). A query that keeps a `NOT` stays as it
+/// is: an id alternative would bring back an entry the query excludes (ADR-NF-019). A query with no
+/// keyword term searches the ids alone.
+fn with_search_ids(fts_query: String, params: &Value) -> String {
+    let ids = search_ids(params);
+    if ids.is_empty() || super::db::query_excludes(&fts_query) {
+        return fts_query;
+    }
+    let alternatives = ids.iter().map(|id| format!("\"{id}\"")).collect::<Vec<_>>().join(" OR ");
+    if fts_query.is_empty() {
+        alternatives
+    } else {
+        format!("({fts_query}) OR {alternatives}")
+    }
 }
 
 /// List all memory entries by date (empty query browsing mode).
@@ -781,7 +818,7 @@ fn memory_search_fts_only(
     ignore_date: bool,
     limit: i64,
 ) -> anyhow::Result<Vec<Value>> {
-    let fts_query = build_fts_match(Some(query), &[], true, synonyms);
+    let fts_query = with_search_ids(build_fts_match(Some(query), &[], true, synonyms), params);
     log::info!(
         "Memory query transformation (with synonyms): \"{}\" -> \"{}\"",
         query,
@@ -2749,6 +2786,95 @@ pub(crate) mod tests {
             let ids: Vec<&str> = results.iter().map(|r| r["memId"].as_str().unwrap()).collect();
             assert_eq!(ids, vec!["plans"], "{q}");
         }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A search of a value also finds the stored exchanges holding the value's keyed id (`ids`, ADR-NF-030):
+    /// as an exact word, ORed with the query. Malformed ids are left out, at most
+    /// `MEMORY_SEARCH_MAX_IDS` are taken, a query that keeps a `NOT` excludes as before, and an empty
+    /// query still lists by date. By keyword only here; the hybrid twin follows.
+    #[test]
+    fn memory_search_finds_the_ids_of_a_searched_value() {
+        let (dir, mut conn) = temp_memory_db("search-ids");
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = |id: &str, content: &str, turn: i64| serde_json::json!({ "memId": id, "role": "session",
+            "sessionId": "persistent_chat", "content": content, "dateMs": now - turn, "turnIndex": turn });
+        let rows = [
+            row("stored", "[USER]: keep my locker code [CODE_k3m9q2x7wd] for later", 0),
+            row("plain", "[AGENT]: the door code is 482913", 1),
+            row("longer", "[AGENT]: reference k3m9q2x7wdab is not the id", 2),
+            row("other", "[USER]: plan the vacation itinerary", 3),
+        ];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let synonyms = SynonymLookup::new();
+        let found = |q: &str, ids: Value| -> Vec<String> {
+            let params = serde_json::json!({ "ignoreDate": true, "ids": ids });
+            let mut got: Vec<String> = memory_search(&conn, q, &params, &synonyms, None).unwrap().iter().map(|r| r["memId"].as_str().unwrap().to_string()).collect();
+            got.sort();
+            got
+        };
+        assert_eq!(found("482913", serde_json::json!([])), vec!["plain"]);
+        assert_eq!(found("482913", serde_json::json!(["k3m9q2x7wd"])), vec!["plain", "stored"], "the id is ORed in");
+        assert_eq!(found("482913", serde_json::json!(["k3m9q2x7wd", "k3m9q2x7wd"])), vec!["plain", "stored"]);
+        // Exact word: no prefix star, so the longer word is not found by the id.
+        assert!(!found("482913", serde_json::json!(["k3m9q2x7wd"])).contains(&"longer".to_string()));
+        // Malformed ids are left out.
+        for bad in [serde_json::json!(["K3M9Q2X7WD"]), serde_json::json!(["k3m9q2x7w"]), serde_json::json!(["k3m9q2x7wdx"]),
+            serde_json::json!(["k3m9q2x7w_"]), serde_json::json!(["k3m9q2x7w*"]), serde_json::json!([7]), serde_json::json!("k3m9q2x7wd"),
+            serde_json::json!(["k3m9q2x7w\""]), serde_json::json!(["k3m9q2x7wé"]),
+            // Indexed words of the wrong length: found if the length were not checked.
+            serde_json::json!(["vacation"]), serde_json::json!(["k3m9q2x7wdab"])] {
+            assert_eq!(found("482913", bad.clone()), vec!["plain"], "{bad}");
+        }
+        // At most 100 ids (MEMORY_SEARCH_MAX_IDS), in the order sent: the 100th is searched, the 101st is not.
+        assert_eq!(config::sqlite::MEMORY_SEARCH_MAX_IDS, 100);
+        let fillers = |n: usize| -> Vec<String> { (0..n).map(|i| format!("{i:0>10}")).collect() };
+        let mut at_cap = fillers(99);
+        at_cap.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(at_cap)), vec!["plain", "stored"], "the 100th id is searched");
+        let mut past_cap = fillers(100);
+        past_cap.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(past_cap)), vec!["plain"], "the 101st id is not");
+        // Each id once: repeats do not use up the cap.
+        let mut repeated = vec!["0000000000".to_string(); 150];
+        repeated.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(repeated)), vec!["plain", "stored"]);
+        // A query that keeps a NOT excludes as before: no id alternative brings an excluded entry back.
+        assert_eq!(found("locker NOT later", serde_json::json!(["k3m9q2x7wd"])), Vec::<String>::new());
+        // A query with no keyword term searches the ids alone; an empty query lists by date.
+        assert_eq!(found("!!!", serde_json::json!(["k3m9q2x7wd"])), vec!["stored"]);
+        assert_eq!(found("", serde_json::json!(["k3m9q2x7wd"])).len(), 4);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hybrid twin: with the model loaded the id still finds its exchange (every keyword match is
+    /// a result, ADR-NF-020), and a query that keeps a NOT still answers without it.
+    #[test]
+    fn memory_search_finds_the_ids_of_a_searched_value_with_the_model() {
+        let Some(engine) = embedding_engine() else { return };
+        let (dir, mut conn) = temp_memory_db("search-ids-hybrid");
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = |id: &str, content: &str, turn: i64| serde_json::json!({ "memId": id, "role": "session",
+            "sessionId": "persistent_chat", "content": content, "dateMs": now - turn, "turnIndex": turn });
+        let rows = [
+            row("stored", "[USER]: keep my locker code [CODE_k3m9q2x7wd] for later", 0),
+            row("plain", "[AGENT]: the door code is 482913", 1),
+            row("other", "[USER]: plan the vacation itinerary", 2),
+        ];
+        memory_index_batch(&mut conn, &rows, Some(&engine)).unwrap();
+        let synonyms = SynonymLookup::new();
+        let found = |q: &str, ids: Value| -> Vec<String> {
+            let params = serde_json::json!({ "ignoreDate": true, "ids": ids, "limit": 2 });
+            memory_search(&conn, q, &params, &synonyms, Some(&engine)).unwrap().iter().map(|r| r["memId"].as_str().unwrap().to_string()).collect()
+        };
+        let with = found("482913", serde_json::json!(["k3m9q2x7wd"]));
+        assert!(with.contains(&"stored".to_string()) && with.contains(&"plain".to_string()), "{with:?}");
+        // Two-sided: without the id the stored exchange is not found (by meaning it is under the floor), so
+        // it is the keyword leg's id alternative that finds it.
+        assert!(!found("482913", serde_json::json!([])).contains(&"stored".to_string()));
+        assert!(!found("locker NOT later", serde_json::json!(["k3m9q2x7wd"])).contains(&"stored".to_string()));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

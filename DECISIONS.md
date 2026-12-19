@@ -244,3 +244,7 @@ archives of any size.
 ## ADR-NF-029: Memory Rows Keep Their Private-Value Entries
 
 - **[Full ADR](Companion/Decisions/Active/adr-nf-029-memory-rows-keep-their-private-value-entries.md)** — `memory_meta.privacyValues TEXT` (ALTER on open, not FTS5, never indexed, removed with its row by remove / trim / clear); `memoryIndexBatch` `rows[i].privacyValues` array of `{kind, id, value}` strings; returned on every memory read and search row (absent when none); `previewChars` keeps only the entries whose id shows in the cut, whole rows in result order within `PREVIEW_ENTRY_BUDGET_BYTES` (256 KiB); `readSources` content only; no capability flag; the ALTER runs in `create_memory_tables`, so every writer open (reopen, clear) adds it.
+
+## ADR-NF-030: Memory Search Takes the Ids of a Searched Value
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-030-memory-search-takes-the-ids-of-a-searched-value.md)** — `memorySearch` optional `ids` (10-char `[0-9a-z]` keyed ids, deduplicated, at most `MEMORY_SEARCH_MAX_IDS` 100, others left out) ORed into the keyword expression as exact words (`with_search_ids`); vector leg embeds `q` only; empty `q` lists and ignores ids; a query keeping a `NOT` gets no ids (ADR-NF-019); id matches are keyword candidates (ADR-NF-020); no capability flag.
