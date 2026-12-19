@@ -696,7 +696,7 @@ fn memory_search_rows(
     Ok(results)
 }
 
-/// The search's ids (`params.ids`): the keyed ids of the value a user searched (D13: stored AI text
+/// The search's ids (`params.ids`): the keyed ids of the value a user searched (ADR-NF-030: stored AI text
 /// holds `[KIND_id]` where the value was, and the tokenizer indexes the id as a word). Only strings of
 /// `MEMORY_SEARCH_ID_LENGTH` ASCII lower-case letters and digits are taken, at most
 /// `MEMORY_SEARCH_MAX_IDS`, each once; anything else is left out. An older helper ignores the field.
@@ -2790,7 +2790,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A search of a value also finds the stored exchanges holding the value's keyed id (`ids`, D13):
+    /// A search of a value also finds the stored exchanges holding the value's keyed id (`ids`, ADR-NF-030):
     /// as an exact word, ORed with the query. Malformed ids are left out, at most
     /// `MEMORY_SEARCH_MAX_IDS` are taken, a query that keeps a `NOT` excludes as before, and an empty
     /// query still lists by date. By keyword only here; the hybrid twin follows.
@@ -2822,15 +2822,24 @@ pub(crate) mod tests {
         // Malformed ids are left out.
         for bad in [serde_json::json!(["K3M9Q2X7WD"]), serde_json::json!(["k3m9q2x7w"]), serde_json::json!(["k3m9q2x7wdx"]),
             serde_json::json!(["k3m9q2x7w_"]), serde_json::json!(["k3m9q2x7w*"]), serde_json::json!([7]), serde_json::json!("k3m9q2x7wd"),
-            serde_json::json!(["k3m9q2x7w\""]), serde_json::json!(["k3m9q2x7wé"])] {
+            serde_json::json!(["k3m9q2x7w\""]), serde_json::json!(["k3m9q2x7wé"]),
+            // Indexed words of the wrong length: found if the length were not checked.
+            serde_json::json!(["vacation"]), serde_json::json!(["k3m9q2x7wdab"])] {
             assert_eq!(found("482913", bad.clone()), vec!["plain"], "{bad}");
         }
-        // At most MEMORY_SEARCH_MAX_IDS: an id past the cap is not searched.
-        let mut many: Vec<String> = (0..config::sqlite::MEMORY_SEARCH_MAX_IDS).map(|n| format!("{n:0>10}")).collect();
-        many.push("k3m9q2x7wd".to_string());
-        assert_eq!(found("482913", serde_json::json!(many)), vec!["plain"]);
-        many.insert(0, "k3m9q2x7wd".to_string());
-        assert_eq!(found("482913", serde_json::json!(many)), vec!["plain", "stored"]);
+        // At most 100 ids (MEMORY_SEARCH_MAX_IDS), in the order sent: the 100th is searched, the 101st is not.
+        assert_eq!(config::sqlite::MEMORY_SEARCH_MAX_IDS, 100);
+        let fillers = |n: usize| -> Vec<String> { (0..n).map(|i| format!("{i:0>10}")).collect() };
+        let mut at_cap = fillers(99);
+        at_cap.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(at_cap)), vec!["plain", "stored"], "the 100th id is searched");
+        let mut past_cap = fillers(100);
+        past_cap.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(past_cap)), vec!["plain"], "the 101st id is not");
+        // Each id once: repeats do not use up the cap.
+        let mut repeated = vec!["0000000000".to_string(); 150];
+        repeated.push("k3m9q2x7wd".to_string());
+        assert_eq!(found("482913", serde_json::json!(repeated)), vec!["plain", "stored"]);
         // A query that keeps a NOT excludes as before: no id alternative brings an excluded entry back.
         assert_eq!(found("locker NOT later", serde_json::json!(["k3m9q2x7wd"])), Vec::<String>::new());
         // A query with no keyword term searches the ids alone; an empty query lists by date.
@@ -2862,6 +2871,9 @@ pub(crate) mod tests {
         };
         let with = found("482913", serde_json::json!(["k3m9q2x7wd"]));
         assert!(with.contains(&"stored".to_string()) && with.contains(&"plain".to_string()), "{with:?}");
+        // Two-sided: without the id the stored exchange is not found (by meaning it is under the floor), so
+        // it is the keyword leg's id alternative that finds it.
+        assert!(!found("482913", serde_json::json!([])).contains(&"stored".to_string()));
         assert!(!found("locker NOT later", serde_json::json!(["k3m9q2x7wd"])).contains(&"stored".to_string()));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
