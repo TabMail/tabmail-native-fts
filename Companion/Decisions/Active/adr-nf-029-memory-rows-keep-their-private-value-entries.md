@@ -20,8 +20,14 @@ helper, or a row read later has tokens and no values.
   all strings are kept, with only those fields; none kept stores NULL.
 - Every memory read and search returns `privacyValues` on each row that has entries (listing, keyword, hybrid,
   meaning-only, read by time); a row with none has no field. A `previewChars` cut keeps only the entries whose id
-  (any letter case) still appears in its cut text, so a listing stays under the reply cap.
+  (any letter case) still appears in its cut text. A value has no maximum length (a link), so the cut alone does not
+  bound the reply: the reply's rows, in result order, keep their entries whole while a budget of
+  `PREVIEW_ENTRY_BUDGET_BYTES` (256 KiB, a quarter of Thunderbird's 1 MiB cap) lasts, and a row past it returns none
+  and shows its ids as ids.
 - `readSources` and the debug sample return content only.
+- Opening an older memory takes the write lock once, for the ALTER. If another helper holds it past the busy
+  timeout at that moment, the open fails as any open does, and reads fail on the missing column until the next memory
+  write reopens the memory and adds it. Accepted: once per memory, healed by the next write, no data lost.
 - No capability flag: a row an older helper indexed without entries shows its ids as ids, which is visible and never
   a value, and the helper releases before its callers.
 
@@ -29,4 +35,5 @@ helper, or a row read later has tokens and no values.
 
 `fts::memory_db::tests`: every path returns the row's entries, malformed entries are dropped, an existing database
 gains the column on open, remove, trim and clear leave none, entries are never indexed, a preview keeps only the
-entries it shows, and a 50-row preview listing whose whole entries pass 1 MiB stays under the cap.
+entries it shows (in the content or the snippet), a 50-row preview listing whose whole entries pass 1 MiB stays under
+the cap, and 100 previews of ten 1 KB links each stay under it by the budget.

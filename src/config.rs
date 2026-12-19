@@ -194,6 +194,14 @@ pub mod memory {
     // measured used size, and the trim re-measures after each pass.
     pub const TRIM_ROW_OVERHEAD_BYTES: i64 = 512;
 
+    // Bytes of `privacyValues` entries one `previewChars` memorySearch reply returns, all rows
+    // together, in result order. The cut keeps a row's entries only for the ids its preview shows,
+    // but a value (a link) has no maximum length; past this budget a row returns no entries and
+    // shows its ids. A quarter of Thunderbird's 1 MiB native-message cap, so the text of 100
+    // previews of 400 characters (at most about 480 KiB, 6 bytes a character escaped) and the
+    // entries together stay under it (ADR-NF-029).
+    pub const PREVIEW_ENTRY_BUDGET_BYTES: usize = 256 * 1024;
+
     // The writer's write-ahead log (#11): checkpointed every this many pages (SQLite's default;
     // chat turns are small writes), and cut back to this size each time it restarts, about three
     // checkpoints' worth (Firefox's ratio). Without the limit the log keeps its largest size.

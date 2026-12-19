@@ -283,8 +283,10 @@ fn with_privacy_values(mut result: Value, stored: Option<String>) -> Value {
 
 /// Keeps only the entries whose id stands in the result's (cut) `content` or `snippet`, compared
 /// without letter case; drops the field when none is left. A cut row then carries no entry for an id
-/// it no longer shows, so a listing stays within the native-message cap.
-fn cut_privacy_values(result: &mut Value) {
+/// it no longer shows. `budget` is what the reply has left for entries
+/// (`config::memory::PREVIEW_ENTRY_BUDGET_BYTES`): a row whose kept entries do not fit returns none,
+/// so a reply stays within the native-message cap whatever the values hold.
+fn cut_privacy_values(result: &mut Value, budget: &mut usize) {
     let Some(entries) = result.get("privacyValues").and_then(Value::as_array) else { return };
     let shown: String = ["content", "snippet"]
         .iter()
@@ -294,11 +296,18 @@ fn cut_privacy_values(result: &mut Value) {
         .to_lowercase();
     let kept: Vec<Value> = entries
         .iter()
-        .filter(|entry| entry.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty() && shown.contains(&id.to_lowercase())))
+        .filter(|entry| entry.get("id").and_then(Value::as_str).is_some_and(|id| shown.contains(&id.to_lowercase())))
         .cloned()
         .collect();
+    // A value has no maximum length (a link), so the cut alone does not bound the reply: a row keeps its
+    // entries only while the reply's entry budget lasts, all or none, and past it shows its ids as ids.
+    let bytes: usize = kept.iter().map(|entry| entry.to_string().len()).sum();
+    let fits = bytes <= *budget;
+    if fits {
+        *budget -= bytes;
+    }
     let Some(object) = result.as_object_mut() else { return };
-    if kept.is_empty() {
+    if kept.is_empty() || !fits {
         object.remove("privacyValues");
     } else {
         object.insert("privacyValues".into(), Value::Array(kept));
@@ -540,6 +549,7 @@ pub fn memory_search(
     let marked = SnippetMarks::from_params(params) == SnippetMarks::Controls;
     if let Some(max) = preview_chars {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
+        let mut entry_budget = config::memory::PREVIEW_ENTRY_BUDGET_BYTES;
         for result in &mut results {
             for key in ["content", "snippet"] {
                 if let Some(Value::String(text)) = result.get_mut(key) {
@@ -551,7 +561,7 @@ pub fn memory_search(
                     }
                 }
             }
-            cut_privacy_values(result);
+            cut_privacy_values(result, &mut entry_budget);
         }
     }
     Ok(results)
@@ -3906,6 +3916,44 @@ pub(crate) mod tests {
         let whole = list(serde_json::json!({ "ignoreDate": true }));
         assert_eq!(whole[0]["privacyValues"], entries(&["aaaaaaaaaa", "bbbbbbbbbb"]));
         assert_eq!(whole[1]["privacyValues"], entries(&["cccccccccc"]));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Values have no maximum length (a link): 100 previews that each show ten 1 KB links would pass
+    /// Thunderbird's 1 MiB cap with every shown entry, and stay under it with the entry budget. Rows
+    /// keep their entries whole, in result order, while the budget lasts; later rows show their ids.
+    #[test]
+    fn a_preview_reply_with_long_values_stays_under_the_cap() {
+        const THUNDERBIRD_REPLY_CAP: usize = 1 << 20;
+        let (dir, mut conn) = temp_memory_db("privacy-values-long");
+        let now = chrono::Utc::now().timestamp_millis();
+        let link = format!("https://example.com/track?{}", "p".repeat(1000));
+        let rows: Vec<Value> = (0..100)
+            .map(|i| {
+                let ids: Vec<String> = (0..10).map(|k| format!("{i:03}x{k:06}")).collect();
+                let content = format!("[AGENT]: {}", ids.iter().map(|id| format!("[LINK_{id} example.com]")).collect::<Vec<_>>().join(" "));
+                let values: Vec<Value> = ids.iter().map(|id| serde_json::json!({ "kind": "LINK", "id": id, "value": link })).collect();
+                privacy_row(&format!("turn:{i}"), &content, now - i, i, Some(Value::Array(values)))
+            })
+            .collect();
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let params = serde_json::json!({ "ignoreDate": true, "limit": 100, "previewChars": 400 });
+        let results = memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap();
+        assert_eq!(results.len(), 100);
+        // Every row's preview shows all ten of its links, so without the budget every entry would come back.
+        let shown: usize = rows.iter().map(|row| row["privacyValues"].as_array().unwrap().iter().map(|e| e.to_string().len()).sum::<usize>()).sum();
+        assert!(shown > THUNDERBIRD_REPLY_CAP);
+        assert!(results.iter().all(|r| r["content"].as_str().unwrap().matches("[LINK_").count() == 10));
+        let reply = serde_json::to_string(&results).unwrap().len();
+        assert!(reply < THUNDERBIRD_REPLY_CAP, "reply {reply} bytes");
+        let returned: usize = results.iter().filter_map(|r| r.get("privacyValues")).flat_map(|v| v.as_array().unwrap()).map(|e| e.to_string().len()).sum();
+        assert!(returned <= config::memory::PREVIEW_ENTRY_BUDGET_BYTES);
+        // Whole rows, the first ones first: each row has all ten entries or none.
+        let kept: Vec<bool> = results.iter().map(|r| r.get("privacyValues").is_some()).collect();
+        assert!(kept[0] && !kept[99]);
+        assert!(kept.windows(2).all(|pair| pair[0] || !pair[1]), "{kept:?}");
+        assert!(results.iter().filter_map(|r| r.get("privacyValues")).all(|v| v.as_array().unwrap().len() == 10));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
