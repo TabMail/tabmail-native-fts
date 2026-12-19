@@ -4020,7 +4020,19 @@ pub(crate) mod tests {
         memory_index_batch(&mut conn, &rows, None).unwrap();
         let reply = |params: Value| serde_json::to_string(&memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap()).unwrap().len();
         assert!(reply(serde_json::json!({ "ignoreDate": true, "limit": 50 })) > THUNDERBIRD_REPLY_CAP);
-        assert!(reply(serde_json::json!({ "ignoreDate": true, "limit": 50, "previewChars": 200 })) < THUNDERBIRD_REPLY_CAP / 8);
+        let params = serde_json::json!({ "ignoreDate": true, "limit": 50, "previewChars": 200 });
+        assert!(reply(params.clone()) < THUNDERBIRD_REPLY_CAP / 8);
+        // The budget is charged only for the entries a preview shows: every row keeps exactly the
+        // entries whose ids its cut content holds.
+        let cut = memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap();
+        assert_eq!(cut.len(), 50);
+        for row in &cut {
+            let content = row["content"].as_str().unwrap();
+            let kept: Vec<&str> = row["privacyValues"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+            let shown: Vec<&str> = content.split("[CODE_").skip(1).filter_map(|rest| rest.split_once(']').map(|(id, _)| id)).collect();
+            assert!(!shown.is_empty());
+            assert_eq!(kept, shown, "{}", row["memId"]);
+        }
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
