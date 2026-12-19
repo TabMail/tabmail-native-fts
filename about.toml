@@ -190,6 +190,13 @@ license = "BSD-3-Clause"
 path = "LICENSE"
 license = "BSD-3-Clause"
 checksum = "9a4eec2812a40c48df5d728f1829c7ca081178ff4baad9ba2c5ff424bf656077"
+# From 5.x the notice for the code derived from Go's ed25519 is in ACKNOWLEDGEMENTS.md, not LICENSE.
+[[curve25519-dalek.clarify.files]]
+path = "ACKNOWLEDGEMENTS.md"
+license = "BSD-3-Clause"
+checksum = "8ebd1cbeee1f4e845216b085ffce38daf5b609dfb1e629d1356c8b97d4ef9c05"
+start = "Portions of curve25519-dalek were originally derived"
+end = "SUCH DAMAGE."
 
 # The windows crates indent their license-mit file, which the scanner does not recognise.
 
