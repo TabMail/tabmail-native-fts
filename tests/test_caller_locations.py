@@ -295,6 +295,36 @@ class TestCallerLocations(unittest.TestCase):
             proc.stdout.close()
         self.assertEqual(_tree_hashes(self.home), before)
 
+    def test_a_memory_rows_hidden_values_are_never_logged(self):
+        # At "debug" the log has every line the memory paths write; a row's privacyValues entries go
+        # in, come back on the listing, a keyword search and a read by time, and their value is in no
+        # log line. The listing's debug line is the positive control.
+        log_dir = self.caller / "logs"
+        value = "zq7lantern48261"
+        now = int(time.time() * 1000)
+        rows = [{"memId": "turn:1", "role": "session", "content": "[USER]: my door code is [CODE_jeb8351j14]\n\n[AGENT]: Noted.",
+                 "sessionId": "persistent_chat", "turnIndex": 0, "dateMs": now,
+                 "privacyValues": [{"kind": "CODE", "id": "jeb8351j14", "value": value}]}]
+        entries = [{"id": "jeb8351j14", "kind": "CODE", "value": value}]
+        responses = self._session(
+            ["--log-dir", str(log_dir), "--log-level", "debug"],
+            [
+                ("init", {"profilePath": str(self.caller / "db" / "values"), "modelDir": str(self._caller_model_dir())}),
+                ("memoryIndexBatch", {"rows": rows}),
+                ("memorySearch", {"q": "", "ignoreDate": True}),
+                ("memorySearch", {"q": "door", "ignoreDate": True}),
+                ("memoryRead", {"timestampMs": now}),
+            ],
+        )
+        self.assertIn("result", responses[1], responses[1])
+        listed, found = responses[2]["result"], responses[3]["result"]
+        read = responses[4]["result"]
+        for result in (listed, found, read):
+            self.assertEqual([r["privacyValues"] for r in result], [entries])
+        logged = "".join(p.read_text(errors="replace") for p in log_dir.iterdir() if p.is_file())
+        self.assertIn("listing all by date", logged)
+        self.assertNotIn(value, logged)
+
     def test_without_locations_the_defaults_are_used(self):
         log = self.home / ".tabmail" / "logs" / LIVE_LOG
         log_before = log.read_bytes()

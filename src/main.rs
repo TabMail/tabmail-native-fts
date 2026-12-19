@@ -1235,8 +1235,7 @@ fn hello_capabilities() -> Value {
     // memoryPreviewV1, memoryFilterBeforeLimitV1 and searchSortV1 name behaviour a 0.11.8
     // helper lacks while reporting the same version, so a caller can refuse a request whose
     // answer would be wrong (ADR-NF-018). excerptSourcesV1: the `marks` option and
-    // `readSources` (ADR-NF-028). memoryPrivacyValuesV1: memory rows keep their `privacyValues`
-    // entries; an older helper drops them on write (ADR-NF-029).
+    // `readSources` (ADR-NF-028).
     serde_json::json!({
         "folderMembershipV1": true,
         "folderMembershipSummaryV1": true,
@@ -1244,8 +1243,7 @@ fn hello_capabilities() -> Value {
         "memoryPreviewV1": true,
         "memoryFilterBeforeLimitV1": true,
         "searchSortV1": true,
-        "excerptSourcesV1": true,
-        "memoryPrivacyValuesV1": true
+        "excerptSourcesV1": true
     })
 }
 
@@ -3104,7 +3102,6 @@ mod tests {
             "memoryFilterBeforeLimitV1",
             "searchSortV1",
             "excerptSourcesV1",
-            "memoryPrivacyValuesV1",
         ] {
             assert_eq!(capabilities[flag], true, "{flag}");
         }

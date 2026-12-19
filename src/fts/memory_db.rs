@@ -128,7 +128,9 @@ fn create_memory_tables(conn: &Connection) -> anyhow::Result<()> {
         tokenize = config::sqlite::FTS_TOKENIZE,
         prefix = config::sqlite::FTS_PREFIXES
     ))?;
-    Ok(())
+    // Here, not in one open path: every writer open runs this (the start's open, the writer's
+    // reopen after a failed one, a clear's rebuild), so none can leave an existing memory without it.
+    ensure_memory_privacy_values_column(conn)
 }
 
 /// Open or create the memory database
@@ -217,10 +219,9 @@ pub fn open_or_create_memory_db(fts_dir: &Path) -> anyhow::Result<(PathBuf, Conn
     } else {
         log::info!("Using existing memory database schema");
         set_memory_writer_pragmas(&conn)?;
-        // A first setup that stopped after memory_meta left memory_ids out, and every write needs it.
+        // A first setup that stopped after memory_meta left memory_ids out, and every write needs it;
+        // a memory written before memory_meta.privacyValues gets the column (its rows keep no entries).
         create_memory_tables(&conn)?;
-        // A memory written before the column gets it here; its rows keep no entries.
-        ensure_memory_privacy_values_column(&conn)?;
         // Migrate: add vector tables if missing (pre-v0.7.0 databases)
         ensure_memory_vector_tables(&conn)?;
         // A memory written before the date index gets it here, built once from the dates alone.
@@ -3906,6 +3907,50 @@ pub(crate) mod tests {
         assert_eq!(whole[0]["privacyValues"], entries(&["aaaaaaaaaa", "bbbbbbbbbb"]));
         assert_eq!(whole[1]["privacyValues"], entries(&["cccccccccc"]));
         drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A keyword search's preview keeps an entry whose id shows only in the cut snippet (the window
+    /// around the match), not in the cut content, which ends before it.
+    #[test]
+    fn a_preview_keeps_an_entry_whose_id_shows_only_in_the_snippet() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-snippet");
+        let now = chrono::Utc::now().timestamp_millis();
+        let content = format!("[USER]: {} zebrafish [CODE_dddddddddd] tail", "alpha ".repeat(60));
+        memory_index_batch(&mut conn, &[privacy_row("far", &content, now, 0, Some(entries(&["dddddddddd"])))], None).unwrap();
+        let found = memory_search(&conn, "zebrafish", &serde_json::json!({ "ignoreDate": true, "previewChars": 200 }),
+            &SynonymLookup::new(), None).unwrap();
+        assert_eq!(found.len(), 1);
+        let shown = |field: &str| found[0][field].as_str().unwrap_or("").contains("dddddddddd");
+        assert!(!shown("content"), "the cut content ends before the id: {}", found[0]["content"]);
+        assert!(shown("snippet"), "the cut snippet holds the id: {}", found[0]["snippet"]);
+        assert_eq!(found[0]["privacyValues"], entries(&["dddddddddd"]));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The writer's own reopen (after a failed open, and a clear's rebuild) opens through
+    /// `init_memory_database`, not the start's open: an existing memory without the column gains it
+    /// there too, and a row indexed after keeps its entries, read back through a reader.
+    #[test]
+    fn the_writers_reopen_gives_an_existing_memory_the_column() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-reopen");
+        conn.execute_batch("ALTER TABLE memory_meta DROP COLUMN privacyValues").unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        memory_index_batch_without_entries(&mut conn, &privacy_row("old", "[USER]: old turn", now, 0, None));
+        drop(conn);
+        let path = memory_db_path(&dir);
+        let mut writer = open_memory_writer_connection(&path).unwrap();
+        memory_index_batch(&mut writer, &[privacy_row("new", "[USER]: new [CODE_jeb8351j14]", now + 1, 1,
+            Some(entries(&["jeb8351j14"])))], None).unwrap();
+        let reader = open_read_only_memory_connection(&path).unwrap();
+        let results = memory_search(&reader, "", &serde_json::json!({ "ignoreDate": true }), &SynonymLookup::new(), None).unwrap();
+        let ids: Vec<&str> = results.iter().map(|r| r["memId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert_eq!(results[0]["privacyValues"], entries(&["jeb8351j14"]));
+        assert!(results[1].get("privacyValues").is_none());
+        drop(reader);
+        drop(writer);
         let _ = std::fs::remove_dir_all(dir);
     }
 
