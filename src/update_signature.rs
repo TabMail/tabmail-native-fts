@@ -121,6 +121,17 @@ mod tests {
         make_signed_message(version, "darwin-arm64", &"0".repeat(64), "https://example.com/fts_helper")
     }
 
+    // A trusted key the crate refused would make every installed helper refuse every update.
+    #[test]
+    fn every_trusted_key_reads_as_a_verifying_key() {
+        assert!(!UPDATE_PUBLIC_KEYS_BASE64.is_empty());
+        for key in UPDATE_PUBLIC_KEYS_BASE64 {
+            let bytes: [u8; 32] = decode(key).as_slice().try_into().unwrap();
+            let verifying_key = VerifyingKey::from_bytes(&bytes).unwrap();
+            assert!(!verifying_key.is_weak());
+        }
+    }
+
     #[test]
     fn the_verifier_accepts_the_rfc_8032_test_1_signature() {
         let signature = Signature::from_slice(&decode(RFC8032_TEST1_EMPTY_MESSAGE_SIGNATURE_BASE64)).unwrap();
