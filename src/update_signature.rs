@@ -95,7 +95,52 @@ pub fn verify_update_signature(
 
 #[cfg(test)]
 mod tests {
-    use super::UPDATE_PUBLIC_KEYS_BASE64;
+    use super::{make_signed_message, UPDATE_PUBLIC_KEYS_BASE64};
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    // RFC 8032 section 7.1, TEST 1: the public key and its signature of the empty message.
+    const RFC8032_TEST1_PUBLIC_KEY_BASE64: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+    const RFC8032_TEST1_EMPTY_MESSAGE_SIGNATURE_BASE64: &str =
+        "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==";
+    // OpenSSL's signature (`openssl pkeyutl -sign -rawin`) with TEST 1's key of `update_message()`.
+    const OPENSSL_UPDATE_MESSAGE_SIGNATURE_BASE64: &str =
+        "kJaSvSK0Zyf0dkGajc/khIVqYHl9XehHS5oX8o8KQE54TY5fsN4Pt1MbkEl9em243n6m7GfVQo/SH5qxG88hDA==";
+
+    fn decode(text: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.decode(text).unwrap()
+    }
+
+    // The key read the way `verify_update_signature` reads a trusted key.
+    fn test_key() -> VerifyingKey {
+        let bytes: [u8; 32] = decode(RFC8032_TEST1_PUBLIC_KEY_BASE64).as_slice().try_into().unwrap();
+        VerifyingKey::from_bytes(&bytes).unwrap()
+    }
+
+    fn update_message(version: &str) -> String {
+        make_signed_message(version, "darwin-arm64", &"0".repeat(64), "https://example.com/fts_helper")
+    }
+
+    #[test]
+    fn the_verifier_accepts_the_rfc_8032_test_1_signature() {
+        let signature = Signature::from_slice(&decode(RFC8032_TEST1_EMPTY_MESSAGE_SIGNATURE_BASE64)).unwrap();
+        assert!(test_key().verify(b"", &signature).is_ok());
+        assert!(test_key().verify(b"x", &signature).is_err());
+    }
+
+    #[test]
+    fn the_verifier_accepts_another_implementation_s_update_signature_and_refuses_any_change() {
+        let bytes = decode(OPENSSL_UPDATE_MESSAGE_SIGNATURE_BASE64);
+        let signature = Signature::from_slice(&bytes).unwrap();
+        assert!(test_key().verify(update_message("0.12.7").as_bytes(), &signature).is_ok());
+        assert!(test_key().verify(update_message("0.12.8").as_bytes(), &signature).is_err());
+
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        let changed = Signature::from_slice(&changed).unwrap();
+        assert!(test_key().verify(update_message("0.12.7").as_bytes(), &changed).is_err());
+        assert!(Signature::from_slice(&bytes[..63]).is_err());
+    }
 
     const RETIRED_BRIDGE_SIGNER_PUBLIC_KEY_BASE64: &str =
         "Uirza74DhxMIoj54D/XkTymObvX/SpZiG1l1g+6BADE=";
