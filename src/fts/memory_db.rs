@@ -117,7 +117,8 @@ fn create_memory_tables(conn: &Connection) -> anyhow::Result<()> {
             rowid INTEGER PRIMARY KEY,
             dateMs INTEGER NOT NULL,
             sessionId TEXT,
-            turnIndex INTEGER
+            turnIndex INTEGER,
+            privacyValues TEXT
         );
 
         CREATE TABLE IF NOT EXISTS memory_ids (
@@ -127,7 +128,9 @@ fn create_memory_tables(conn: &Connection) -> anyhow::Result<()> {
         tokenize = config::sqlite::FTS_TOKENIZE,
         prefix = config::sqlite::FTS_PREFIXES
     ))?;
-    Ok(())
+    // Here, not in one open path: every writer open runs this (the start's open, the writer's
+    // reopen after a failed one, a clear's rebuild), so none can leave an existing memory without it.
+    ensure_memory_privacy_values_column(conn)
 }
 
 /// Open or create the memory database
@@ -216,7 +219,8 @@ pub fn open_or_create_memory_db(fts_dir: &Path) -> anyhow::Result<(PathBuf, Conn
     } else {
         log::info!("Using existing memory database schema");
         set_memory_writer_pragmas(&conn)?;
-        // A first setup that stopped after memory_meta left memory_ids out, and every write needs it.
+        // A first setup that stopped after memory_meta left memory_ids out, and every write needs it;
+        // a memory written before memory_meta.privacyValues gets the column (its rows keep no entries).
         create_memory_tables(&conn)?;
         // Migrate: add vector tables if missing (pre-v0.7.0 databases)
         ensure_memory_vector_tables(&conn)?;
@@ -232,6 +236,82 @@ pub fn open_or_create_memory_db(fts_dir: &Path) -> anyhow::Result<(PathBuf, Conn
     log::info!("Memory database initialized: {} entries indexed", count);
 
     Ok((db_path, conn))
+}
+
+/// Adds `memory_meta.privacyValues` to a memory written before it. The column holds each row's hidden
+/// values as a JSON array (`[{kind, id, value}]`, the entries of the ids its `content` holds): never
+/// indexed, never logged, removed with its row. A plain ALTER: SQLite adds a nullable column without
+/// rewriting the table.
+fn ensure_memory_privacy_values_column(conn: &Connection) -> anyhow::Result<()> {
+    let present: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('memory_meta') WHERE name = 'privacyValues'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if present.is_none() {
+        log::info!("Migrating memory DB: adding memory_meta.privacyValues");
+        conn.execute_batch("ALTER TABLE memory_meta ADD COLUMN privacyValues TEXT")?;
+    }
+    Ok(())
+}
+
+/// A row's `privacyValues` as stored: the entries of the index row that are objects with a string
+/// `kind`, `id` and `value`, as a JSON array; None when it has none (the column stays NULL).
+fn stored_privacy_values(row: &Value) -> Option<String> {
+    let entries: Vec<Value> = row
+        .get("privacyValues")?
+        .as_array()?
+        .iter()
+        .filter(|entry| ["kind", "id", "value"].iter().all(|key| entry.get(key).is_some_and(Value::is_string)))
+        .map(|entry| serde_json::json!({ "kind": entry["kind"], "id": entry["id"], "value": entry["value"] }))
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&entries).ok()
+}
+
+/// `result` with `privacyValues` set to the stored entries; a row with none gets no field.
+fn with_privacy_values(mut result: Value, stored: Option<String>) -> Value {
+    if let Some(entries) = stored.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_array) {
+        result["privacyValues"] = entries;
+    }
+    result
+}
+
+/// Keeps only the entries whose id stands in the result's (cut) `content` or `snippet`, compared
+/// without letter case; drops the field when none is left. A cut row then carries no entry for an id
+/// it no longer shows. `budget` is what the reply has left for entries
+/// (`config::memory::PREVIEW_ENTRY_BUDGET_BYTES`): a row whose kept entries do not fit returns none,
+/// so a reply stays within the native-message cap whatever the values hold.
+fn cut_privacy_values(result: &mut Value, budget: &mut usize) {
+    let Some(entries) = result.get("privacyValues").and_then(Value::as_array) else { return };
+    let shown: String = ["content", "snippet"]
+        .iter()
+        .filter_map(|key| result.get(*key).and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+    let kept: Vec<Value> = entries
+        .iter()
+        .filter(|entry| entry.get("id").and_then(Value::as_str).is_some_and(|id| shown.contains(&id.to_lowercase())))
+        .cloned()
+        .collect();
+    // A value has no maximum length (a link), so the cut alone does not bound the reply: a row keeps its
+    // entries only while the reply's entry budget lasts, all or none, and past it shows its ids as ids.
+    let bytes: usize = kept.iter().map(|entry| entry.to_string().len()).sum();
+    let fits = bytes <= *budget;
+    if fits {
+        *budget -= bytes;
+    }
+    let Some(object) = result.as_object_mut() else { return };
+    if kept.is_empty() || !fits {
+        object.remove("privacyValues");
+    } else {
+        object.insert("privacyValues".into(), Value::Array(kept));
+    }
 }
 
 /// Add vector tables to an existing memory database (migration for pre-v0.7.0 databases).
@@ -369,12 +449,14 @@ pub fn memory_index_batch(conn: &mut Connection, rows: &[Value], engine: Option<
         let date_ms = row.get("dateMs").and_then(|v| v.as_i64()).unwrap_or(0);
         let turn_index = row.get("turnIndex").and_then(|v| v.as_i64()).unwrap_or(0);
 
+        let privacy_values = stored_privacy_values(row);
+
         tx.execute(
             r#"
-            INSERT INTO memory_meta (rowid, dateMs, sessionId, turnIndex)
-            VALUES (?1, ?2, ?3, ?4)
+            INSERT INTO memory_meta (rowid, dateMs, sessionId, turnIndex, privacyValues)
+            VALUES (?1, ?2, ?3, ?4, ?5)
             "#,
-            params![row_id, date_ms, session_id, turn_index],
+            params![row_id, date_ms, session_id, turn_index, privacy_values],
         )?;
 
         // Generate and store embedding if engine is available
@@ -427,6 +509,7 @@ struct MemoryFtsCandidate {
     date_ms: i64,
     snippet: String,
     rank: f64,
+    privacy_values: Option<String>,
 }
 
 // Lightweight metadata for vector-only memory results.
@@ -436,6 +519,7 @@ struct MemoryMeta {
     content: String,
     session_id: String,
     date_ms: i64,
+    privacy_values: Option<String>,
 }
 
 /// Search memory database (uses same FTS5/BM25/synonyms as email search)
@@ -465,6 +549,7 @@ pub fn memory_search(
     let marked = SnippetMarks::from_params(params) == SnippetMarks::Controls;
     if let Some(max) = preview_chars {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
+        let mut entry_budget = config::memory::PREVIEW_ENTRY_BUDGET_BYTES;
         for result in &mut results {
             for key in ["content", "snippet"] {
                 if let Some(Value::String(text)) = result.get_mut(key) {
@@ -476,6 +561,7 @@ pub fn memory_search(
                     }
                 }
             }
+            cut_privacy_values(result, &mut entry_budget);
         }
     }
     Ok(results)
@@ -574,7 +660,7 @@ fn memory_search_rows(
 
     for hr in &merged {
         if let Some(fts_c) = fts_map.remove(&hr.rowid) {
-            results.push(serde_json::json!({
+            results.push(with_privacy_values(serde_json::json!({
                 "memId": fts_c.mem_id,
                 "role": fts_c.role,
                 "content": fts_c.content,
@@ -582,11 +668,11 @@ fn memory_search_rows(
                 "dateMs": fts_c.date_ms,
                 "snippet": fts_c.snippet,
                 "rank": -hr.final_score
-            }));
+            }), fts_c.privacy_values));
         } else {
             // Vector-only result (within the dates: sqlite-vec searched only those)
             if let Some(meta) = fetch_memory_meta(conn, hr.rowid)? {
-                results.push(serde_json::json!({
+                results.push(with_privacy_values(serde_json::json!({
                     "memId": meta.mem_id,
                     "role": meta.role,
                     "content": meta.content,
@@ -594,7 +680,7 @@ fn memory_search_rows(
                     "dateMs": meta.date_ms,
                     "snippet": "",
                     "rank": -hr.final_score
-                }));
+                }), meta.privacy_values));
             }
         }
     }
@@ -650,7 +736,8 @@ fn memory_list_all(
     bind.push(rusqlite::types::Value::from(limit));
     let sql = format!(
         r#"
-        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs
+        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
+            (SELECT privacyValues FROM memory_meta entries WHERE entries.rowid = meta.rowid)
         FROM ({sql}) meta
         CROSS JOIN memory_fts fts ON fts.rowid = meta.rowid
         ORDER BY meta.dateMs DESC, meta.rowid ASC
@@ -664,8 +751,9 @@ fn memory_list_all(
         let content: String = r.get(2)?;
         let session_id: String = r.get(3)?;
         let date_ms: i64 = r.get(4)?;
+        let privacy_values: Option<String> = r.get(5)?;
 
-        Ok(serde_json::json!({
+        Ok(with_privacy_values(serde_json::json!({
             "memId": mem_id,
             "role": role,
             "content": content,
@@ -673,7 +761,7 @@ fn memory_list_all(
             "dateMs": date_ms,
             "snippet": null,
             "rank": 0.0
-        }))
+        }), privacy_values))
     })?;
 
     let mut results: Vec<Value> = vec![];
@@ -710,7 +798,8 @@ fn memory_search_fts_only(
         SELECT
             fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
             snippet(memory_fts, 2, {open}, {close}, '…', {snippet_tokens}) AS snippet,
-            bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank
+            bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank,
+            meta.privacyValues
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         WHERE memory_fts MATCH ?1
@@ -753,8 +842,9 @@ fn memory_search_fts_only(
         let date_ms: i64 = r.get(4)?;
         let snippet: String = r.get(5)?;
         let rank: f64 = r.get(6)?;
+        let privacy_values: Option<String> = r.get(7)?;
 
-        Ok(serde_json::json!({
+        Ok(with_privacy_values(serde_json::json!({
             "memId": mem_id,
             "role": role,
             "content": content,
@@ -762,7 +852,7 @@ fn memory_search_fts_only(
             "dateMs": date_ms,
             "snippet": snippet,
             "rank": rank
-        }))
+        }), privacy_values))
     })?;
 
     let mut results: Vec<Value> = vec![];
@@ -790,7 +880,8 @@ fn memory_search_fts_candidates(
             fts.rowid,
             fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
             snippet(memory_fts, 2, {open}, {close}, '…', {snippet_tokens}) AS snippet,
-            bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank
+            bm25(memory_fts, 0.0, 1.0, 5.0, 0.0) AS rank,
+            meta.privacyValues
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         WHERE memory_fts MATCH ?1
@@ -828,6 +919,7 @@ fn memory_search_fts_candidates(
             date_ms: r.get(5)?,
             snippet: r.get(6)?,
             rank: r.get(7)?,
+            privacy_values: r.get(8)?,
         })
     })?;
 
@@ -838,7 +930,7 @@ fn memory_search_fts_candidates(
 fn fetch_memory_meta(conn: &Connection, rowid: i64) -> anyhow::Result<Option<MemoryMeta>> {
     conn.query_row(
         r#"
-        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs
+        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs, meta.privacyValues
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         WHERE fts.rowid = ?1
@@ -851,6 +943,7 @@ fn fetch_memory_meta(conn: &Connection, rowid: i64) -> anyhow::Result<Option<Mem
                 content: r.get(2)?,
                 session_id: r.get(3)?,
                 date_ms: r.get(4)?,
+                privacy_values: r.get(5)?,
             })
         },
     )
@@ -1229,7 +1322,8 @@ pub fn memory_read_by_timestamp(
     // the outer loop by rule rather than by the planner's estimate.
     let mut stmt = conn.prepare(
         r#"
-        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs
+        SELECT fts.memId, fts.role, fts.content, fts.sessionId, meta.dateMs,
+            (SELECT privacyValues FROM memory_meta entries WHERE entries.rowid = meta.rowid)
         FROM (
             SELECT rowid, dateMs FROM memory_meta
             WHERE dateMs >= ?1 AND dateMs <= ?2
@@ -1247,14 +1341,15 @@ pub fn memory_read_by_timestamp(
         let content: String = r.get(2)?;
         let session_id: String = r.get(3)?;
         let date_ms: i64 = r.get(4)?;
+        let privacy_values: Option<String> = r.get(5)?;
 
-        Ok(serde_json::json!({
+        Ok(with_privacy_values(serde_json::json!({
             "memId": mem_id,
             "role": role,
             "content": content,
             "sessionId": session_id,
             "dateMs": date_ms
-        }))
+        }), privacy_values))
     })?;
 
     let mut results: Vec<Value> = vec![];
@@ -3616,6 +3711,328 @@ pub(crate) mod tests {
             { "memId": "turn:a", "content": content },
         ] }));
         assert_eq!(read_memory_sources(&conn, &["turn:a"], units - 1).unwrap()["results"][0], serde_json::json!({ "memId": "turn:a", "tooLong": true }));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The entries a test row hides: each id stands in its content as `[CODE_<id>]`.
+    fn entries(ids: &[&str]) -> Value {
+        Value::Array(ids.iter().map(|id| serde_json::json!({ "kind": "CODE", "id": id, "value": format!("value-of-{id}") })).collect())
+    }
+
+    fn privacy_row(id: &str, content: &str, date_ms: i64, turn: i64, values: Option<Value>) -> Value {
+        let mut row = serde_json::json!({ "memId": id, "role": "session", "sessionId": "persistent_chat",
+            "content": content, "dateMs": date_ms, "turnIndex": turn });
+        if let Some(values) = values {
+            row["privacyValues"] = values;
+        }
+        row
+    }
+
+    fn stored_entries(conn: &Connection) -> Vec<Option<String>> {
+        conn.prepare("SELECT privacyValues FROM memory_meta ORDER BY rowid").unwrap()
+            .query_map([], |r| r.get(0)).unwrap()
+            .collect::<Result<_, _>>().unwrap()
+    }
+
+    /// Every result builder that answers without the model (the listing, a search by keyword, a read
+    /// by time) returns a row's entries as it stored them, and a row with none gets no field.
+    #[test]
+    fn every_result_without_the_model_returns_the_rows_entries() {
+        let (dir, mut conn) = temp_memory_db("privacy-values");
+        let now = chrono::Utc::now().timestamp_millis();
+        let rows = [
+            privacy_row("hides", "[USER]: my door code is [CODE_jeb8351j14]\n\n[AGENT]: noted", now, 0, Some(entries(&["jeb8351j14"]))),
+            privacy_row("plain", "[USER]: my door is blue\n\n[AGENT]: noted", now + 1, 1, None),
+        ];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let check = |results: &[Value], builder: &str| {
+            let by_id = |id: &str| results.iter().find(|r| r["memId"] == id).unwrap_or_else(|| panic!("{builder}: no {id}"));
+            assert_eq!(by_id("hides")["privacyValues"], entries(&["jeb8351j14"]), "{builder}");
+            assert!(by_id("plain").get("privacyValues").is_none(), "{builder}");
+        };
+        let synonyms = SynonymLookup::new();
+        let params = serde_json::json!({ "ignoreDate": true });
+        check(&memory_search(&conn, "", &params, &synonyms, None).unwrap(), "listing");
+        check(&memory_search(&conn, "door", &params, &synonyms, None).unwrap(), "keyword");
+        check(&memory_read_by_timestamp(&conn, now, 10).unwrap(), "read by time");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the model loaded, a hybrid result (keyword and meaning) and a result by meaning alone
+    /// return the row's entries too.
+    #[test]
+    fn hybrid_and_meaning_only_results_return_the_rows_entries() {
+        let Some(engine) = embedding_engine() else { return };
+        let (dir, mut conn) = temp_memory_db("privacy-values-hybrid");
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = privacy_row("found", "Here is the vacation itinerary, booking [CODE_jeb8351j14]", now, 0, Some(entries(&["jeb8351j14"])));
+        memory_index_batch(&mut conn, &[row], Some(&engine)).unwrap();
+        let params = serde_json::json!({ "ignoreDate": true });
+        for (q, by_meaning) in [("vacation itinerary", false), ("plan the vacation itinerary", true)] {
+            let results = memory_search(&conn, q, &params, &SynonymLookup::new(), Some(&engine)).unwrap();
+            assert_eq!(results.len(), 1, "{q}");
+            assert_eq!(results[0]["snippet"] == "", by_meaning, "{q}");
+            assert_eq!(results[0]["privacyValues"], entries(&["jeb8351j14"]), "{q}");
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The index keeps only entries with a string kind, id and value, and only those fields; a row
+    /// with none left, an empty list or no list stores NULL.
+    #[test]
+    fn index_keeps_only_well_formed_entries() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-shape");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mixed = serde_json::json!([
+            { "kind": "CODE", "id": "jeb8351j14", "value": "482193", "extra": 1 },
+            { "kind": "CODE", "id": 7, "value": "482193" },
+            { "kind": "CODE", "id": "y0ecdrzxvr" },
+            "jeb8351j14",
+            null,
+        ]);
+        let rows = [
+            privacy_row("mixed", "a", now, 0, Some(mixed)),
+            privacy_row("none-left", "b", now, 1, Some(serde_json::json!([{ "kind": 1, "id": "x", "value": "y" }]))),
+            privacy_row("empty", "c", now, 2, Some(serde_json::json!([]))),
+            privacy_row("not-a-list", "d", now, 3, Some(serde_json::json!({ "kind": "CODE" }))),
+            privacy_row("absent", "e", now, 4, None),
+        ];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let stored = stored_entries(&conn);
+        assert_eq!(stored[0].as_deref(), Some(r#"[{"id":"jeb8351j14","kind":"CODE","value":"482193"}]"#));
+        assert_eq!(stored[1..], [None, None, None, None]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A memory written before the column gets it on open: its rows are kept and come back with no
+    /// entries, and a row indexed after holds its own. Opening again changes nothing.
+    #[test]
+    fn an_existing_memory_gains_the_column_on_open() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-migration");
+        conn.execute_batch("ALTER TABLE memory_meta DROP COLUMN privacyValues").unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        // Written as a helper without the column writes it.
+        memory_index_batch_without_entries(&mut conn, &privacy_row("old", "[USER]: old turn", now, 0, None));
+        drop(conn);
+        let (_path, mut conn) = open_or_create_memory_db(&dir).unwrap();
+        let columns: Vec<String> = conn.prepare("SELECT name FROM pragma_table_info('memory_meta')").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(columns, ["rowid", "dateMs", "sessionId", "turnIndex", "privacyValues"]);
+        memory_index_batch(&mut conn, &[privacy_row("new", "[USER]: new [CODE_jeb8351j14]", now + 1, 1, Some(entries(&["jeb8351j14"])))], None).unwrap();
+        let results = memory_search(&conn, "", &serde_json::json!({ "ignoreDate": true }), &SynonymLookup::new(), None).unwrap();
+        let ids: Vec<&str> = results.iter().map(|r| r["memId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert_eq!(results[0]["privacyValues"], entries(&["jeb8351j14"]));
+        assert!(results[1].get("privacyValues").is_none());
+        drop(conn);
+        let (_path, conn) = open_or_create_memory_db(&dir).unwrap();
+        assert_eq!(stored_entries(&conn).len(), 2);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The INSERT a helper without the column runs.
+    fn memory_index_batch_without_entries(conn: &mut Connection, row: &Value) {
+        conn.execute("INSERT INTO memory_ids (memId) VALUES (?1)", params![row["memId"].as_str().unwrap()]).unwrap();
+        let rowid = conn.last_insert_rowid();
+        conn.execute("INSERT INTO memory_fts (rowid, memId, role, content, sessionId) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![rowid, row["memId"].as_str(), row["role"].as_str(), row["content"].as_str(), row["sessionId"].as_str()]).unwrap();
+        conn.execute("INSERT INTO memory_meta (rowid, dateMs, sessionId, turnIndex) VALUES (?1, ?2, ?3, ?4)",
+            params![rowid, row["dateMs"].as_i64(), row["sessionId"].as_str(), row["turnIndex"].as_i64()]).unwrap();
+    }
+
+    /// A row's entries go with it: remove, trim and clear leave none behind.
+    #[test]
+    fn remove_trim_and_clear_leave_no_entry() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-delete");
+        let now = chrono::Utc::now().timestamp_millis();
+        let filler = "planning notes for the quarterly review meeting ".repeat(40);
+        let rows: Vec<Value> = (0..20)
+            .map(|i| privacy_row(&format!("turn:{i}"), &format!("[USER]: code [CODE_jeb8351j{i:02}] {filler}"), now + i, i,
+                Some(entries(&[&format!("jeb8351j{i:02}")]))))
+            .collect();
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let held = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM memory_meta WHERE privacyValues IS NOT NULL", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(held(&conn), 20);
+        assert_eq!(memory_remove_batch(&mut conn, &[serde_json::json!("turn:0"), serde_json::json!("turn:1")]).unwrap(), 2);
+        assert_eq!(held(&conn), 18);
+        let before = memory_used_bytes(&conn).unwrap();
+        let trimmed = memory_trim_to_bytes(&mut conn, before / 2, budget()).unwrap();
+        assert!(trimmed.removed > 0);
+        let kept: i64 = conn.query_row("SELECT COUNT(*) FROM memory_meta", [], |r| r.get(0)).unwrap();
+        assert_eq!(held(&conn), kept);
+        let path = memory_db_path(&dir);
+        let (conn, deleted) = memory_clear_rebuild_standalone(&path, conn).unwrap();
+        deleted.unwrap();
+        assert_eq!(held(&conn), 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The entries are in no index and no search reads them: a search by a hidden value finds
+    /// nothing, while a search by its id finds the row that holds the id.
+    #[test]
+    fn entries_are_never_indexed() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-index");
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = privacy_row("hides", "[USER]: my door code is [CODE_jeb8351j14]", now, 0,
+            Some(serde_json::json!([{ "kind": "CODE", "id": "jeb8351j14", "value": "zebracorn482193" }])));
+        memory_index_batch(&mut conn, &[row], None).unwrap();
+        let indexed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND sql LIKE '%privacyValues%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(indexed, 0);
+        let synonyms = SynonymLookup::new();
+        let params = serde_json::json!({ "ignoreDate": true });
+        assert!(memory_search(&conn, "zebracorn482193", &params, &synonyms, None).unwrap().is_empty());
+        let by_id = memory_search(&conn, "jeb8351j14", &params, &synonyms, None).unwrap();
+        assert_eq!(by_id.len(), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With `previewChars`, a result keeps only the entries whose id its cut text still shows (in any
+    /// letter case), and none at all when the cut shows no id.
+    #[test]
+    fn a_preview_keeps_only_the_entries_it_shows() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-preview");
+        let now = chrono::Utc::now().timestamp_millis();
+        let content = format!("[USER]: [CODE_AAAAAAAAAA] then {} [CODE_bbbbbbbbbb]", "x".repeat(200));
+        let rows = [
+            privacy_row("both", &content, now, 0, Some(entries(&["aaaaaaaaaa", "bbbbbbbbbb"]))),
+            privacy_row("late", &format!("[USER]: {} [CODE_cccccccccc]", "y".repeat(200)), now - 1, 1, Some(entries(&["cccccccccc"]))),
+        ];
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let list = |params: Value| memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap();
+        let cut = list(serde_json::json!({ "ignoreDate": true, "previewChars": 40 }));
+        assert_eq!(cut[0]["memId"], "both");
+        assert_eq!(cut[0]["privacyValues"], entries(&["aaaaaaaaaa"]));
+        assert!(cut[1].get("privacyValues").is_none());
+        let whole = list(serde_json::json!({ "ignoreDate": true }));
+        assert_eq!(whole[0]["privacyValues"], entries(&["aaaaaaaaaa", "bbbbbbbbbb"]));
+        assert_eq!(whole[1]["privacyValues"], entries(&["cccccccccc"]));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Values have no maximum length (a link): 100 previews that each show ten 1 KB links would pass
+    /// Thunderbird's 1 MiB cap with every shown entry, and stay under it with the entry budget. Rows
+    /// keep their entries whole, in result order, while the budget lasts; later rows show their ids.
+    #[test]
+    fn a_preview_reply_with_long_values_stays_under_the_cap() {
+        const THUNDERBIRD_REPLY_CAP: usize = 1 << 20;
+        let (dir, mut conn) = temp_memory_db("privacy-values-long");
+        let now = chrono::Utc::now().timestamp_millis();
+        let link = format!("https://example.com/track?{}", "p".repeat(1000));
+        let rows: Vec<Value> = (0..100)
+            .map(|i| {
+                let ids: Vec<String> = (0..10).map(|k| format!("{i:03}x{k:06}")).collect();
+                let content = format!("[AGENT]: {}", ids.iter().map(|id| format!("[LINK_{id} example.com]")).collect::<Vec<_>>().join(" "));
+                let values: Vec<Value> = ids.iter().map(|id| serde_json::json!({ "kind": "LINK", "id": id, "value": link })).collect();
+                privacy_row(&format!("turn:{i}"), &content, now - i, i, Some(Value::Array(values)))
+            })
+            .collect();
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let params = serde_json::json!({ "ignoreDate": true, "limit": 100, "previewChars": 400 });
+        let results = memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap();
+        assert_eq!(results.len(), 100);
+        // Every row's preview shows all ten of its links, so without the budget every entry would come back.
+        let shown: usize = rows.iter().map(|row| row["privacyValues"].as_array().unwrap().iter().map(|e| e.to_string().len()).sum::<usize>()).sum();
+        assert!(shown > THUNDERBIRD_REPLY_CAP);
+        assert!(results.iter().all(|r| r["content"].as_str().unwrap().matches("[LINK_").count() == 10));
+        let reply = serde_json::to_string(&results).unwrap().len();
+        assert!(reply < THUNDERBIRD_REPLY_CAP, "reply {reply} bytes");
+        let returned: usize = results.iter().filter_map(|r| r.get("privacyValues")).flat_map(|v| v.as_array().unwrap()).map(|e| e.to_string().len()).sum();
+        assert!(returned <= config::memory::PREVIEW_ENTRY_BUDGET_BYTES);
+        // Whole rows, the first ones first: each row has all ten entries or none.
+        let kept: Vec<bool> = results.iter().map(|r| r.get("privacyValues").is_some()).collect();
+        assert!(kept[0] && !kept[99]);
+        assert!(kept.windows(2).all(|pair| pair[0] || !pair[1]), "{kept:?}");
+        assert!(results.iter().filter_map(|r| r.get("privacyValues")).all(|v| v.as_array().unwrap().len() == 10));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A keyword search's preview keeps an entry whose id shows only in the cut snippet (the window
+    /// around the match), not in the cut content, which ends before it.
+    #[test]
+    fn a_preview_keeps_an_entry_whose_id_shows_only_in_the_snippet() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-snippet");
+        let now = chrono::Utc::now().timestamp_millis();
+        let content = format!("[USER]: {} zebrafish [CODE_dddddddddd] tail", "alpha ".repeat(60));
+        memory_index_batch(&mut conn, &[privacy_row("far", &content, now, 0, Some(entries(&["dddddddddd"])))], None).unwrap();
+        let found = memory_search(&conn, "zebrafish", &serde_json::json!({ "ignoreDate": true, "previewChars": 200 }),
+            &SynonymLookup::new(), None).unwrap();
+        assert_eq!(found.len(), 1);
+        let shown = |field: &str| found[0][field].as_str().unwrap_or("").contains("dddddddddd");
+        assert!(!shown("content"), "the cut content ends before the id: {}", found[0]["content"]);
+        assert!(shown("snippet"), "the cut snippet holds the id: {}", found[0]["snippet"]);
+        assert_eq!(found[0]["privacyValues"], entries(&["dddddddddd"]));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The writer's own reopen (after a failed open, and a clear's rebuild) opens through
+    /// `init_memory_database`, not the start's open: an existing memory without the column gains it
+    /// there too, and a row indexed after keeps its entries, read back through a reader.
+    #[test]
+    fn the_writers_reopen_gives_an_existing_memory_the_column() {
+        let (dir, mut conn) = temp_memory_db("privacy-values-reopen");
+        conn.execute_batch("ALTER TABLE memory_meta DROP COLUMN privacyValues").unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        memory_index_batch_without_entries(&mut conn, &privacy_row("old", "[USER]: old turn", now, 0, None));
+        drop(conn);
+        let path = memory_db_path(&dir);
+        let mut writer = open_memory_writer_connection(&path).unwrap();
+        memory_index_batch(&mut writer, &[privacy_row("new", "[USER]: new [CODE_jeb8351j14]", now + 1, 1,
+            Some(entries(&["jeb8351j14"])))], None).unwrap();
+        let reader = open_read_only_memory_connection(&path).unwrap();
+        let results = memory_search(&reader, "", &serde_json::json!({ "ignoreDate": true }), &SynonymLookup::new(), None).unwrap();
+        let ids: Vec<&str> = results.iter().map(|r| r["memId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert_eq!(results[0]["privacyValues"], entries(&["jeb8351j14"]));
+        assert!(results[1].get("privacyValues").is_none());
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A listing of rows with many entries stays under Thunderbird's 1 MiB native-message cap with
+    /// `previewChars`, where the whole rows' entries alone would pass it.
+    #[test]
+    fn a_preview_listing_with_many_entries_stays_under_the_cap() {
+        const THUNDERBIRD_REPLY_CAP: usize = 1 << 20;
+        let (dir, mut conn) = temp_memory_db("privacy-values-cap");
+        let now = chrono::Utc::now().timestamp_millis();
+        let rows: Vec<Value> = (0..50)
+            .map(|i| {
+                let ids: Vec<String> = (0..400).map(|k| format!("{i:03}x{k:06}")).collect();
+                let content = format!("[USER]: turn {i} {}", ids.iter().map(|id| format!("[CODE_{id}]")).collect::<Vec<_>>().join(" "));
+                let values: Vec<Value> = ids.iter().map(|id| serde_json::json!({ "kind": "CODE", "id": id, "value": "v".repeat(60) })).collect();
+                privacy_row(&format!("turn:{i}"), &content, now - i, i, Some(Value::Array(values)))
+            })
+            .collect();
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+        let reply = |params: Value| serde_json::to_string(&memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap()).unwrap().len();
+        assert!(reply(serde_json::json!({ "ignoreDate": true, "limit": 50 })) > THUNDERBIRD_REPLY_CAP);
+        let params = serde_json::json!({ "ignoreDate": true, "limit": 50, "previewChars": 200 });
+        assert!(reply(params.clone()) < THUNDERBIRD_REPLY_CAP / 8);
+        // The budget is charged only for the entries a preview shows: every row keeps exactly the
+        // entries whose ids its cut content holds.
+        let cut = memory_search(&conn, "", &params, &SynonymLookup::new(), None).unwrap();
+        assert_eq!(cut.len(), 50);
+        for row in &cut {
+            let content = row["content"].as_str().unwrap();
+            let kept: Vec<&str> = row["privacyValues"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+            let shown: Vec<&str> = content.split("[CODE_").skip(1).filter_map(|rest| rest.split_once(']').map(|(id, _)| id)).collect();
+            assert!(!shown.is_empty());
+            assert_eq!(kept, shown, "{}", row["memId"]);
+        }
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

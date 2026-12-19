@@ -62,6 +62,9 @@ Native messaging host for full-text search + semantic search. Communicates with 
 
 ## Recent Discoveries
 
+### 2026-12-18
+- `memory_meta.privacyValues TEXT` (ADR-NF-029): `memoryIndexBatch` `rows[i].privacyValues` keeps a row's `{kind, id, value}` string entries (NULL when none), returned as `privacyValues` on every memory read and search row (absent when none); a `previewChars` cut keeps only the entries whose id shows in the cut `content`/`snippet`, and only while the reply's `PREVIEW_ENTRY_BUDGET_BYTES` (256 KiB) lasts, whole rows in result order (a value such as a link has no maximum, so the cut alone did not bound the reply). Never an FTS5 column, never indexed or logged; removed with its row. The ALTER lives in `create_memory_tables`, so the writer's reopen and a clear's rebuild add it too (an open-only ALTER left a reopened memory without the column). `readSources` and the debug sample return content only.
+
 ### 2026-12-14
 - Added reader RPC `readSources { msgIds | memIds, maxUnits }` and the `marks: true` option on `search`/`memorySearch` (capability `excerptSourcesV1`, ADR-NF-028): marks are U+0001/U+0002 via `SnippetMarks` (threaded into every snippet query, hybrid candidates included); a marked `previewChars` cut ends with `…`; `readSources` answers per id the snippet columns (email: as `getMessageByMsgId` reads them; memory: `content` by `memory_ids` rowid), `missing`, or `tooLong` past `maxUnits` UTF-16 units, and stops before `READ_SOURCES_REPLY_MAX_BYTES` with `next`.
 

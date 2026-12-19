@@ -240,3 +240,7 @@ archives of any size.
 ## ADR-NF-028: Search Marks on Request, and a Source Read for a Result Page
 
 - **[Full ADR](Companion/Decisions/Active/adr-nf-028-search-marks-and-source-reads.md)** — `marks: true` on `search` / `memorySearch` (U+0001/U+0002 match marks in every path; a `previewChars` cut ends with `…`); reader RPC `readSources { msgIds | memIds, maxUnits }` → `{ ok, results, next }` (snippet columns per hit, `missing`, `tooLong` past `maxUnits` UTF-16 units, results under `READ_SOURCES_REPLY_MAX_BYTES` 768 KiB with `next`); capability `excerptSourcesV1`; for the add-on's privacy filter of search excerpts.
+
+## ADR-NF-029: Memory Rows Keep Their Private-Value Entries
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-029-memory-rows-keep-their-private-value-entries.md)** — `memory_meta.privacyValues TEXT` (ALTER on open, not FTS5, never indexed, removed with its row by remove / trim / clear); `memoryIndexBatch` `rows[i].privacyValues` array of `{kind, id, value}` strings; returned on every memory read and search row (absent when none); `previewChars` keeps only the entries whose id shows in the cut, whole rows in result order within `PREVIEW_ENTRY_BUDGET_BYTES` (256 KiB); `readSources` content only; no capability flag; the ALTER runs in `create_memory_tables`, so every writer open (reopen, clear) adds it.
