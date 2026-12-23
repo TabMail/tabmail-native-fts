@@ -1040,7 +1040,8 @@ fn extract_column_scope_filter(fts_query: &str) -> String {
     if alternatives.iter().any(|fields| fields.is_empty()) {
         return String::new();
     }
-    alternatives.iter().map(|fields| fields.join(" ")).collect::<Vec<_>>().join(" OR ")
+    // FTS5 takes no implicit AND beside a group.
+    alternatives.iter().map(|fields| fields.join(" AND ")).collect::<Vec<_>>().join(" OR ")
 }
 
 /// Whether a processed FTS5 query is only column-scoped terms, with operators between them: no free
@@ -1096,6 +1097,12 @@ fn split_column_scope(fts_query: &str) -> (Vec<Vec<String>>, bool, bool) {
                 if i < bytes.len() && bytes[i] == b'*' {
                     i += 1; // prefix star — keep so the filter query preserves
                             // the main query's prefix semantics
+                }
+            } else if i < bytes.len() && bytes[i] == b'(' {
+                // Both spellings of a value: field:("o'brien"* OR "obrien"*); neither holds a
+                // parenthesis, as an apostrophe is their only punctuation.
+                while i < bytes.len() && bytes[i - 1] != b')' {
+                    i += 1;
                 }
             } else {
                 // Unquoted value: field:value*
@@ -3282,8 +3289,14 @@ pub(crate) mod tests {
             assert_eq!(found(&format!("don't NOT obrien{}", nots(n))), vec!["acc:/:apostrophe".to_string()], "{n} NOTs");
             assert_eq!(found(&format!("'budget'{}", nots(n))), found("'budget'"), "{n} NOTs");
         }
-        // A field's value is searched as typed.
-        assert_eq!(found("subject:O'Brien"), vec!["acc:/:apostrophe".to_string()]);
+        // A field's value finds both spellings too.
+        for q in ["subject:O'Brien", "subject: O'Brien", "body:don't", "subject:lunch body:don't", "subject:O'Brien receipts"] {
+            assert_eq!(found(q), both, "{q:?}");
+        }
+        // The marks that end a sentence are not part of its last word (#38).
+        for q in ["don't forget!", "O'Brien.", "O'Brien,", "don't.", "subject:O'Brien."] {
+            assert_eq!(found(q), both, "{q:?}");
+        }
         // A possessive finds what it names, written with or without the 's.
         let sarah = vec!["acc:/:sarah".to_string(), "acc:/:sarahs".to_string()];
         for q in ["Sarah's", "Sarah\u{2019}s invoice", "SARAH'S", "Sarah's.", "Sarah's...", "Sarah's,", "(Sarah's)", "Sarah's?"] {
@@ -3295,6 +3308,23 @@ pub(crate) mod tests {
         assert_eq!(found("team's budget"), vec!["acc:/:team".to_string()]);
         // Quote marks around a word are not part of it: it still expands to its synonyms.
         assert_eq!(found("'budget'"), vec!["acc:/:expense".to_string(), "acc:/:team".to_string()]);
+    }
+
+    /// A sender's name with an apostrophe finds the name as written and a sender known only by the
+    /// address, which holds none (#39).
+    #[test]
+    fn test_search_finds_a_sender_by_the_spelling_in_the_address() {
+        let (conn, mut known_years) = setup_test_db();
+        let a_week_ago = chrono::Utc::now().timestamp_millis() - 7 * 24 * 3600 * 1000;
+        insert_test_message_full(&conn, &mut known_years, "acc:/:address", "Hello", "obrien@example.com", "team@example.com", "", a_week_ago);
+        insert_test_message_full(&conn, &mut known_years, "acc:/:named", "Hello", "Pat O'Brien <pat@example.com>", "team@example.com", "", a_week_ago);
+        insert_test_message_full(&conn, &mut known_years, "acc:/:brian", "Hello from O'Brien", "brian@example.com", "team@example.com", "", a_week_ago);
+        for q in ["from:o'brien", "from: O'Brien", "from:O\u{2019}Brien hello", "from:O'Brien."] {
+            let mut ids = search_ok(&conn, q, &known_years);
+            ids.sort();
+            assert_eq!(ids, ["acc:/:address", "acc:/:named"], "{q:?}");
+        }
+        assert_eq!(search_ok(&conn, "hello NOT from:o'brien", &known_years), ["acc:/:brian"]);
     }
 
     /// A word gets its automatic prefix star unless a word with synonyms is in its own run of
@@ -3418,6 +3448,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// The filter for the search by meaning is a query FTS5 reads, whatever was typed, and keeps
+    /// every row the keyword search finds.
+    #[test]
+    fn test_the_column_filter_of_any_query_keeps_what_the_keywords_find() {
+        let (conn, mut known_years) = setup_test_db();
+        let a_week_ago = chrono::Utc::now().timestamp_millis() - 7 * 24 * 3600 * 1000;
+        insert_test_message_full(&conn, &mut known_years, "acc:/:one", "Budget plan with O'Brien", "alice@example.com", "team@example.com", "don't call about the invoice", a_week_ago);
+        insert_test_message_full(&conn, &mut known_years, "acc:/:two", "Meeting done, OBrien", "obrien@example.com", "team@example.com", "Im done, dont plan", a_week_ago);
+        let mut filtered = 0;
+        for q in random_queries(3000).into_iter().chain(["from:o'brien plan", "subject: O'Brien body:don't", "subject:O'Brien, OR body:I'm"].map(String::from)) {
+            let built = build_fts_match(Some(&q), QUERY_COLUMNS, true, &SynonymLookup::new());
+            let filter = extract_column_scope_filter(&built);
+            if filter.is_empty() || query_excludes(&built) {
+                continue;
+            }
+            let rows = |fts: &str| fetch_eligible_rowids(&conn, fts, &known_years).unwrap_or_else(|e| panic!("{q:?} -> {fts}: {e:?}"));
+            assert!(rows(&built).is_subset(&rows(&filter)), "{q:?} -> {built} -> {filter}");
+            filtered += 1;
+        }
+        assert!(filtered > 100, "control: {filtered} queries had a filter");
+    }
+
     #[test]
     fn test_extract_column_scope_filter_quoted_prefix_star() {
         // build_fts_match emits field:"value"* for special-char values — the
@@ -3445,7 +3497,7 @@ pub(crate) mod tests {
     #[test]
     fn test_extract_column_scope_filter_multiple() {
         let result = extract_column_scope_filter(r#"from_:"alice@example.com" to_:"bob@example.com" meeting"#);
-        assert_eq!(result, r#"from_:"alice@example.com" to_:"bob@example.com""#);
+        assert_eq!(result, r#"from_:"alice@example.com" AND to_:"bob@example.com""#);
     }
 
     #[test]
@@ -3470,7 +3522,12 @@ pub(crate) mod tests {
         );
         assert_eq!(
             extract_column_scope_filter(r#"from_:"a@example.com" "budget"* OR from_:"b@example.com" subject:launch"#),
-            r#"from_:"a@example.com" OR from_:"b@example.com" subject:launch"#
+            r#"from_:"a@example.com" OR from_:"b@example.com" AND subject:launch"#
+        );
+        // A field's value may be a group.
+        assert_eq!(
+            extract_column_scope_filter(r#"from_:("o'brien"* OR "obrien"*) AND "budget"* AND subject:"launch"* OR to_:("d'arcy"* OR "darcy"*)"#),
+            r#"from_:("o'brien"* OR "obrien"*) AND subject:"launch"* OR to_:("d'arcy"* OR "darcy"*)"#
         );
         // An alternative without a field allows every row: no filter.
         assert_eq!(extract_column_scope_filter(r#""itinerary"* OR subject:"launch"*"#), "");
@@ -6015,6 +6072,8 @@ pub(crate) mod tests {
             "subject:budget NOT from:bob@example.com",
             "To:bob@example.com cc:carol@example.com bcc:dan@example.com",
             "body:quarterly",
+            "from:o'brien",
+            "from:o'brien subject: don't",
         ] {
             assert!(query_is_field_only(&built(q)), "{q} -> {}", built(q));
         }
@@ -6048,6 +6107,8 @@ pub(crate) mod tests {
             "lunch OR dinner NOT from:erin@example.com",
             "lunch NOT from:erin@example.com AND lunch",
             "vacation NOT itinerary OR summer",
+            "lunch NOT from:o'brien",
+            "from:o'brien NOT lunch",
         ] {
             assert!(query_excludes(&built(q)), "{q} -> {}", built(q));
         }

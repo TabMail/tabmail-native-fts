@@ -1811,6 +1811,10 @@ pub(crate) mod tests {
         for q in ["O'Brien", "O\u{2019}Brien", "don't forget", "Don't", "Don\u{2019}t", "don't forg", "forg don't"] {
             assert_eq!(found(q), ["turn:0", "turn:1"], "{q:?}");
         }
+        // The marks that end a sentence are not part of its last word (#38).
+        for q in ["don't forget!", "O'Brien.", "O'Brien,", "don't."] {
+            assert_eq!(found(q), ["turn:0", "turn:1"], "{q:?}");
+        }
         assert_eq!(found("lunch NOT don't"), ["turn:9"]);
         // A joined spelling of 4 bytes is a prefix, counted in bytes: "lét" finds "Létude".
         assert_eq!(found("l'\u{e9}t"), ["turn:10", "turn:11"]);

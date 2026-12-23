@@ -13,7 +13,8 @@ use unicode_categories::UnicodeCategories;
 /// A capital AND, OR or NOT between two terms stays the operator; anywhere else it is dropped.
 /// At most `SEARCH_MAX_KEPT_NOTS` NOTs are kept, and a later exclusion is left out (FTS5 nests
 /// each NOT and refuses an expression deeper than 256).
-/// A word whose only punctuation is an inner apostrophe searches both spellings (`don't`, `dont`).
+/// A word or field value whose only punctuation is an inner apostrophe searches both spellings
+/// (`don't`, `dont`).
 /// `name:word`, `name:"phrase"` and `name: word` scope to a column only when `columns` names it
 /// (typed name, case-insensitive → table column); any other `x:` is text.
 pub fn build_fts_match(
@@ -67,16 +68,16 @@ pub fn build_fts_match(
                         i += 1;
                         match value {
                             Some(Item::Phrase(p)) => phrase(p).map(|v| (format!("{col}:{v}"), false)),
-                            Some(Item::Word(w)) => word(w, false, false, has_or_groups, synonyms).map(|(v, _)| (format!("{col}:{v}"), false)),
+                            Some(Item::Word(w)) => word(w, false, has_or_groups, synonyms).map(|(v, _)| (format!("{col}:{v}"), false)),
                             None => None,
                         }
                     }
-                    // A field's value is searched as typed: no synonyms, no second spelling.
-                    Some((col, value)) => word(value, false, false, has_or_groups, synonyms).map(|(v, _)| (format!("{col}:{v}"), false)),
+                    // A field's value has no synonyms.
+                    Some((col, value)) => word(value, false, has_or_groups, synonyms).map(|(v, _)| (format!("{col}:{v}"), false)),
                     // A kept NOT excludes the word typed: its synonyms would exclude the left
                     // side's too (`invoice NOT receipt` would find nothing). Both spellings are
                     // the word typed, so `NOT don't` excludes "Dont" too.
-                    None => word(w, use_synonyms && !(operator == Some("NOT") && !out.is_empty()), true, has_or_groups, synonyms),
+                    None => word(w, use_synonyms && !(operator == Some("NOT") && !out.is_empty()), has_or_groups, synonyms),
                 },
             };
             if let Some((text, synonym_group)) = term {
@@ -120,9 +121,9 @@ pub fn build_fts_match(
     }
     if grouped_runs.contains(&true) {
         join(render(&grouped_runs), " AND ")
-    } else if terms.iter().any(|t| t.text.starts_with('(')) {
-        // Only a group starts with "(": words and phrases start with a quote, scoped terms with
-        // their column.
+    } else if terms.iter().any(|t| t.text.ends_with(')')) {
+        // Only a group, a field's included, ends with ")": every other term ends with a quote or
+        // a star.
         join(terms, " AND ")
     } else {
         join(terms, " ")
@@ -195,9 +196,10 @@ fn phrase(p: &str) -> Option<String> {
 }
 
 /// A word's searched text, whether the user ended it with `*`, and whether a possessive was
-/// removed: one trailing `*`, then trailing `/` and `?`, then quote marks at either end
-/// (`'budget'`), then one possessive `'s` are removed. A possessive is found at the end of the
-/// word's text, so `Sarah's.` reads as `Sarah's`. Any other apostrophe stays: the tokenizer
+/// removed: one trailing `*`, then the marks and quote marks that end it and the quote marks that
+/// start it (`don't.`, `'budget,'`), then one possessive `'s` are removed. A mark inside a word stays
+/// (`3.14`, `example.com`). A possessive is found at the end of the word's text, so `(Sarah's)`
+/// reads as `Sarah's`. Any other apostrophe stays: the tokenizer
 /// splits `O'Brien` into `o` and `brien`, and the quoted word searches them as a phrase.
 /// `John's` searches `John`, which (stemmed) also finds "John's".
 fn prepare_word(w: &str) -> Option<(String, bool, bool)> {
@@ -205,11 +207,17 @@ fn prepare_word(w: &str) -> Option<(String, bool, bool)> {
         Some(rest) => (rest, true),
         None => (w, false),
     };
-    let w = w.trim_end_matches(['/', '?']).trim_matches(['\'', '\u{2018}', '\u{2019}']);
+    let w = w.trim_end_matches(|c| END_MARKS.contains(&c) || QUOTE_MARKS.contains(&c)).trim_start_matches(QUOTE_MARKS);
     let stripped = POSSESSIVES.iter().find_map(|p| w.trim_end_matches(|c| !is_text(c)).strip_suffix(p));
     let core = stripped.unwrap_or(w).to_string();
     has_text(&core).then_some((core, star, stripped.is_some()))
 }
+
+/// The marks that end a word without being part of it.
+const END_MARKS: [char; 5] = ['/', '?', '.', ',', '!'];
+
+/// Single quote marks around a word.
+const QUOTE_MARKS: [char; 3] = ['\'', '\u{2018}', '\u{2019}'];
 
 /// A possessive ending, with a straight or a typographic apostrophe.
 const POSSESSIVES: [&str; 4] = ["'s", "'S", "\u{2019}s", "\u{2019}S"];
@@ -233,9 +241,8 @@ fn joined_spelling(core: &str) -> Option<String> {
     (joined.len() < core.len() && !has_punctuation(&joined)).then_some(joined)
 }
 
-/// The FTS5 text of a word, and whether it is a synonym group. `spellings` lets a word with an
-/// inner apostrophe search both spellings.
-fn word(w: &str, use_synonyms: bool, spellings: bool, has_or_groups: bool, synonyms: &SynonymLookup) -> Option<(String, bool)> {
+/// The FTS5 text of a word, and whether it is a synonym group.
+fn word(w: &str, use_synonyms: bool, has_or_groups: bool, synonyms: &SynonymLookup) -> Option<(String, bool)> {
     let (core, star, possessive) = prepare_word(w)?;
     // A possessive looks up its word with the `s`, as 0.11.8 did: `comment's` gets the synonyms
     // of `comments`, and `client's` (`clients` has none) keeps its neighbours' prefix stars.
@@ -249,13 +256,11 @@ fn word(w: &str, use_synonyms: bool, spellings: bool, has_or_groups: bool, synon
     // is a prefix, as any word with punctuation, unless its last part is one letter: `t*` would
     // merge every indexed word starting with t (no one-letter prefix index), and finds "Don took".
     // The joined spelling is a plain word.
-    if spellings {
-        if let Some(joined) = joined_spelling(&core) {
-            let last_part_is_a_letter = core.rsplit(APOSTROPHES).next().is_some_and(|t| t.chars().count() == 1);
-            let typed = star || !last_part_is_a_letter;
-            let plain = star || (joined.len() + usize::from(possessive) >= 4 && !has_or_groups);
-            return Some((format!("(\"{core}\"{} OR \"{joined}\"{})", star_mark(typed), star_mark(plain)), false));
-        }
+    if let Some(joined) = joined_spelling(&core) {
+        let last_part_is_a_letter = core.rsplit(APOSTROPHES).next().is_some_and(|t| t.chars().count() == 1);
+        let typed = star || !last_part_is_a_letter;
+        let plain = star || (joined.len() + usize::from(possessive) >= 4 && !has_or_groups);
+        return Some((format!("(\"{core}\"{} OR \"{joined}\"{})", star_mark(typed), star_mark(plain)), false));
     }
     // A word with punctuation is a phrase of its parts ("dmarc-supp" → [dmarc, supp]); the star
     // keeps a partial address matching while it is typed. Plain words of 4+ bytes get one too,
@@ -292,7 +297,6 @@ mod tests {
         assert_eq!(build("Tom's it's", &[]), r#""Tom"* "it""#);
         // A possessive is read at the end of the word's text, before any trailing punctuation.
         assert_eq!(build("Sarah's. (Sarah's) John's?.", &[]), r#""Sarah"* "(Sarah"* "John"*"#);
-        assert_eq!(build("O'Brien.", &[]), r#""O'Brien."*"#);
         // Quote marks around a word are not part of it.
         assert_eq!(build("'budget'", &[]), build("budget", &[]));
         assert_eq!(build("\u{2018}abcd\u{2019}", &[]), r#""abcd"*"#);
@@ -311,6 +315,28 @@ mod tests {
         assert_eq!(build("\u{e000}", &[]), "\"\u{e000}\"");
     }
 
+    /// The marks that end a word are not part of it (#38): a sentence's last word searches as the
+    /// word alone does, its synonyms and both spellings included. A mark inside a word stays.
+    #[test]
+    fn the_marks_that_end_a_word_are_not_part_of_it() {
+        for word in ["don't", "O'Brien", "meeting", "budget", "3.14", "example.com", "bob@example.com", "Sarah's", "'budget'", "ab"] {
+            for marks in [".", ",", "!", "?", "/", "...", "?!", ".,"] {
+                for q in [format!("{word}{marks}"), format!("'{word}{marks}'"), format!("subject:{word}{marks}")] {
+                    let alone = if q.starts_with("subject") { format!("subject:{word}") } else { word.to_string() };
+                    assert_eq!(build(&q, COLUMNS), build(&alone, COLUMNS), "{q}");
+                }
+            }
+        }
+        assert_eq!(build("don't.", &[]), r#"("don't" OR "dont"*)"#);
+        assert_eq!(build("O'Brien.", &[]), r#"("O'Brien"* OR "OBrien"*)"#);
+        let q = build("meeting.", &[]);
+        assert!(q.starts_with('(') && q.contains(" OR meeting OR "), "{q}");
+        // Inside or before a word, the same marks are the word's own.
+        assert_eq!(build("3.14 example.com. 1,000! and/or .pdf", &[]), r#""3.14"* "example.com"* "1,000"* "and/or"* ".pdf"*"#);
+        assert_eq!(build("budg.* budg*", &[]), r#""budg"* "budg"*"#);
+        assert_eq!(build("... , !", &[]), "");
+    }
+
     #[test]
     fn a_word_with_an_inner_apostrophe_searches_both_spellings() {
         // The typed spelling is a prefix unless its last part is one letter; the joined one is a
@@ -324,9 +350,11 @@ mod tests {
         assert_eq!(build("a'bc's", &[]), r#"("a'bc"* OR "abc"*)"#);
         // Any other punctuation: one spelling, as typed.
         assert_eq!(build("a'b-c", &[]), r#""a'b-c"*"#);
-        // A field's value is searched as typed.
-        assert_eq!(build("from:o'brien", COLUMNS), r#"from_:"o'brien"*"#);
-        assert_eq!(build("subject: O'Brien", COLUMNS), r#"subject:"O'Brien"*"#);
+        // A field's value searches both too (#39), and joins with AND as any group.
+        assert_eq!(build("from:o'brien", COLUMNS), r#"from_:("o'brien"* OR "obrien"*)"#);
+        assert_eq!(build("subject: O'Brien", COLUMNS), r#"subject:("O'Brien"* OR "OBrien"*)"#);
+        assert_eq!(build("from:o'brien abcd", COLUMNS), r#"from_:("o'brien"* OR "obrien"*) AND "abcd"*"#);
+        assert_eq!(build(r#"from:"o'brien""#, COLUMNS), r#"from_:"o'brien""#);
         // A spelling group leaves its neighbours' stars alone, and a kept NOT excludes both
         // spellings.
         assert_eq!(build("don't forg", &[]), r#"("don't" OR "dont"*) AND "forg"*"#);
