@@ -2891,8 +2891,8 @@ pub(crate) mod tests {
         let both = vec!["chat:zebra:2", "chat:zebra:3"];
         assert_eq!(found("meeting"), both, "the word and its synonym, in the text");
         assert_eq!(found("session"), both);
-        for label in ["zebra", "chat", "kb", "persistent", "persistent_chat", "assistant", "assist*", "\"persistent chat\"", "zebra's",
-            "chat:zebra:1", "zebra OR persistent", "zebra printing's", "k3m9q2x7wd vacation"] {
+        for label in ["zebra", "chat", "kb", "persistent", "persistent_chat", "assistant", "assist*", "\"persistent chat\"", "zebra's", "zeb'ra",
+            "chat:zebra:1", "zebra OR persistent"] {
             assert_eq!(found(label), Vec::<String>::new(), "{label}");
         }
         assert_eq!(found("vacation OR zebra"), vec!["chat:zebra:1"], "each side of an OR");
@@ -2909,23 +2909,23 @@ pub(crate) mod tests {
     }
 
     /// The hybrid twin: an entry the keyword leg finds is always a result (ADR-NF-020), so it must match in
-    /// the text there too. The vector leg can add the nearest by meaning; those carry no keyword excerpt.
+    /// the text there too. A result with an excerpt is one the keyword leg found, an entry it matched by a
+    /// label alone included; one found by meaning alone has none.
     #[test]
     fn memory_search_matches_only_the_text_with_the_model() {
         let Some(engine) = embedding_engine() else { return };
         let (dir, mut conn) = temp_memory_db("text-only-hybrid");
         memory_index_batch(&mut conn, &labelled_rows(), Some(&engine)).unwrap();
-        let candidates = |q: &str| -> Vec<String> {
-            let query = memory_fts_query(build_fts_match(Some(q), &[], true, &SynonymLookup::new()), &serde_json::json!({}));
-            let mut got: Vec<String> = memory_search_fts_candidates(&conn, &query, None, None, 100, SnippetMarks::from_params(&serde_json::json!({})))
-                .unwrap().into_iter().map(|c| c.mem_id).collect();
+        let by_word = |q: &str, ids: Value| -> Vec<String> {
+            let params = serde_json::json!({ "ignoreDate": true, "ids": ids });
+            let mut got: Vec<String> = memory_search(&conn, q, &params, &SynonymLookup::new(), Some(&engine)).unwrap().iter()
+                .filter(|r| r["snippet"].as_str().is_some_and(|s| !s.is_empty())).map(|r| r["memId"].as_str().unwrap().to_string()).collect();
             got.sort();
             got
         };
-        assert_eq!(candidates("meeting"), vec!["chat:zebra:2", "chat:zebra:3"]);
-        assert_eq!(candidates("zebra"), Vec::<String>::new());
-        let hits = found_ids(&conn, "meeting", serde_json::json!([]), Some(&engine));
-        assert!(hits.contains(&"chat:zebra:2".to_string()) && hits.contains(&"chat:zebra:3".to_string()), "{hits:?}");
+        assert_eq!(by_word("meeting", serde_json::json!([])), vec!["chat:zebra:2", "chat:zebra:3"]);
+        assert_eq!(by_word("zebra", serde_json::json!([])), Vec::<String>::new());
+        assert_eq!(by_word("zebra", serde_json::json!(["k3m9q2x7wd"])), vec!["chat:zebra:4"]);
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

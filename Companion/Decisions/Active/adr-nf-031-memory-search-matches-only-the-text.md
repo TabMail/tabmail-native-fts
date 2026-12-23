@@ -29,5 +29,5 @@ Reading an entry by its id does not go through the search.
 ## Evidence
 
 `fts::memory_db::tests::memory_search_matches_only_the_text` (words, synonyms, a phrase, a prefix, operators, both
-spellings of an apostrophe, ids) and its twin with the model. Both fail without the filter. The memory test of a match by `memId`
-alone (ADR-NF-020) was removed: that match is what this decision ends.
+spellings of an apostrophe, ids) and its twin with the model. Both fail without
+the filter. The memory test of a match by `memId` alone (ADR-NF-020) was removed: that match is what this decision ends.
