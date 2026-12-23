@@ -15,7 +15,8 @@ rows that hold it as text, and none of the rows that hold its token.
   Only strings of exactly 10 ASCII lower-case letters and digits are taken, each once, at most
   `MEMORY_SEARCH_MAX_IDS` (100) in the order sent; anything else is left out.
 - Each id is ORed into the keyword expression as an exact word (quoted, no prefix star, so an id never finds a longer
-  word): `(<the query's expression>) OR "id1" OR "id2"`. A query with no keyword term searches the ids alone.
+  word): `(<the query's expression>) OR "id1" OR "id2"` (all of it matched in the text alone, ADR-NF-031). A
+  query with no keyword term searches the ids alone.
 - The vector leg embeds the query alone. An empty query lists by date and ignores `ids`.
 - A query that keeps a capital `NOT` gets no id alternatives: `(a NOT b) OR "id"` would bring back an entry the query
   excludes (ADR-NF-019). It answers as it did, by keyword.

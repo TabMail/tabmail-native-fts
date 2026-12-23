@@ -608,7 +608,7 @@ fn memory_search_rows(
 
     let candidate_limit = limit * config::hybrid::CANDIDATE_MULTIPLIER;
     // The keyword leg also finds the ids the caller sent; the vector leg searches the query alone.
-    let fts_query = with_search_ids(typed_query, params);
+    let fts_query = memory_fts_query(typed_query, params);
 
     // --- FTS5 candidates ---
     log::info!(
@@ -714,21 +714,23 @@ fn search_ids(params: &Value) -> Vec<String> {
     ids
 }
 
-/// A memory search's keyword expression: the query's, ORed with each of the search's ids as an exact
+/// A memory search's keyword expression, matched in an entry's text alone: its id, role and session id
+/// are indexed too, and every Thunderbird chat has the role `session`, a synonym of `meeting` (#15).
+/// It is the query's own expression, ORed with each of the search's ids as an exact
 /// word (no prefix star, so an id never finds a longer word). A query that keeps a `NOT` stays as it
 /// is: an id alternative would bring back an entry the query excludes (ADR-NF-019). A query with no
 /// keyword term searches the ids alone.
-fn with_search_ids(fts_query: String, params: &Value) -> String {
+fn memory_fts_query(fts_query: String, params: &Value) -> String {
     let ids = search_ids(params);
-    if ids.is_empty() || super::db::query_excludes(&fts_query) {
-        return fts_query;
-    }
     let alternatives = ids.iter().map(|id| format!("\"{id}\"")).collect::<Vec<_>>().join(" OR ");
-    if fts_query.is_empty() {
+    let query = if ids.is_empty() || super::db::query_excludes(&fts_query) {
+        fts_query
+    } else if fts_query.is_empty() {
         alternatives
     } else {
         format!("({fts_query}) OR {alternatives}")
-    }
+    };
+    if query.is_empty() { query } else { format!("{{content}} : ({query})") }
 }
 
 /// List all memory entries by date (empty query browsing mode).
@@ -818,7 +820,7 @@ fn memory_search_fts_only(
     ignore_date: bool,
     limit: i64,
 ) -> anyhow::Result<Vec<Value>> {
-    let fts_query = with_search_ids(build_fts_match(Some(query), &[], true, synonyms), params);
+    let fts_query = memory_fts_query(build_fts_match(Some(query), &[], true, synonyms), params);
     log::info!(
         "Memory query transformation (with synonyms): \"{}\" -> \"{}\"",
         query,
@@ -2853,6 +2855,81 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Four chats and a base entry whose id, role and session id hold words their text does not (#15).
+    fn labelled_rows() -> Vec<Value> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = |id: &str, role: &str, session: &str, content: &str, turn: i64| serde_json::json!({ "memId": id, "role": role,
+            "sessionId": session, "content": content, "dateMs": now - turn, "turnIndex": turn });
+        vec![
+            row("chat:zebra:1", "session", "persistent_chat", "[USER]: plan the vacation itinerary", 0),
+            row("chat:zebra:2", "session", "persistent_chat", "[USER]: the meeting with Ana moved to noon", 1),
+            row("chat:zebra:3", "session", "persistent_chat", "[AGENT]: the training session is full", 2),
+            row("chat:zebra:4", "session", "persistent_chat", "[USER]: keep my locker code [CODE_k3m9q2x7wd] for later", 3),
+            row("kb:zebra", "assistant", "k3m9q2x7wd", "the printer is on the second floor", 4),
+        ]
+    }
+
+    /// The ids `memory_search` finds for a query, sorted.
+    fn found_ids(conn: &Connection, q: &str, ids: Value, engine: Option<&EmbeddingEngine>) -> Vec<String> {
+        let params = serde_json::json!({ "ignoreDate": true, "ids": ids });
+        let mut got: Vec<String> = memory_search(conn, q, &params, &SynonymLookup::new(), engine).unwrap().iter()
+            .map(|r| r["memId"].as_str().unwrap().to_string()).collect();
+        got.sort();
+        got
+    }
+
+    /// Only the words of an entry's text match, never its id, role or session id (#15): Thunderbird stores
+    /// the role `session` with every chat, and `session` is a synonym of `meeting`, so a search for a
+    /// meeting found every chat. Whatever the query's form: words, synonyms, a phrase, a prefix,
+    /// operators, both spellings of an apostrophe, and the ids of a searched value.
+    #[test]
+    fn memory_search_matches_only_the_text() {
+        let (dir, mut conn) = temp_memory_db("text-only");
+        memory_index_batch(&mut conn, &labelled_rows(), None).unwrap();
+        let none = serde_json::json!([]);
+        let found = |q: &str| found_ids(&conn, q, none.clone(), None);
+        let both = vec!["chat:zebra:2", "chat:zebra:3"];
+        assert_eq!(found("meeting"), both, "the word and its synonym, in the text");
+        assert_eq!(found("session"), both);
+        for label in ["zebra", "chat", "kb", "persistent", "persistent_chat", "assistant", "assist*", "\"persistent chat\"", "zebra's", "zeb'ra",
+            "chat:zebra:1", "zebra OR persistent"] {
+            assert_eq!(found(label), Vec::<String>::new(), "{label}");
+        }
+        assert_eq!(found("vacation OR zebra"), vec!["chat:zebra:1"], "each side of an OR");
+        assert_eq!(found("zebra OR vacation"), vec!["chat:zebra:1"]);
+        assert_eq!(found("printer NOT assistant"), vec!["kb:zebra"], "a label excludes nothing");
+        assert_eq!(found("printer NOT floor"), Vec::<String>::new());
+        // An id finds the entry that holds it in the text, not the one whose session id it is.
+        let id = serde_json::json!(["k3m9q2x7wd"]);
+        assert_eq!(found_ids(&conn, "zebra", id.clone(), None), vec!["chat:zebra:4"]);
+        assert_eq!(found_ids(&conn, "!!!", id, None), vec!["chat:zebra:4"], "the ids alone");
+        assert_eq!(found("").len(), 5, "an empty query lists every entry");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hybrid twin: an entry the keyword leg finds is always a result (ADR-NF-020), so it must match in
+    /// the text there too. A result with an excerpt is one the keyword leg found, an entry it matched by a
+    /// label alone included; one found by meaning alone has none.
+    #[test]
+    fn memory_search_matches_only_the_text_with_the_model() {
+        let Some(engine) = embedding_engine() else { return };
+        let (dir, mut conn) = temp_memory_db("text-only-hybrid");
+        memory_index_batch(&mut conn, &labelled_rows(), Some(&engine)).unwrap();
+        let by_word = |q: &str, ids: Value| -> Vec<String> {
+            let params = serde_json::json!({ "ignoreDate": true, "ids": ids });
+            let mut got: Vec<String> = memory_search(&conn, q, &params, &SynonymLookup::new(), Some(&engine)).unwrap().iter()
+                .filter(|r| r["snippet"].as_str().is_some_and(|s| !s.is_empty())).map(|r| r["memId"].as_str().unwrap().to_string()).collect();
+            got.sort();
+            got
+        };
+        assert_eq!(by_word("meeting", serde_json::json!([])), vec!["chat:zebra:2", "chat:zebra:3"]);
+        assert_eq!(by_word("zebra", serde_json::json!([])), Vec::<String>::new());
+        assert_eq!(by_word("zebra", serde_json::json!(["k3m9q2x7wd"])), vec!["chat:zebra:4"]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The hybrid twin: with the model loaded the id still finds its exchange (every keyword match is
     /// a result, ADR-NF-020), and a query that keeps a NOT still answers without it.
     #[test]
@@ -3584,30 +3661,6 @@ pub(crate) mod tests {
         let mut ids: Vec<String> = memory_search_fts_candidates(&conn, "budget", None, None, 4, SnippetMarks::Brackets).unwrap().into_iter().map(|c| c.mem_id).collect();
         ids.sort();
         assert_eq!(ids, ["session:s0", "session:s1", "session:s2", "session:s3"]);
-        drop(conn);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A keyword match that scores exactly 0 (the query matches only the memId, a column weighted 0)
-    /// is a result too, though its vector alone could not keep it (#51).
-    #[test]
-    fn memory_search_returns_a_keyword_match_that_scores_0() {
-        let Some(engine) = embedding_engine() else { return };
-        let (dir, mut conn) = temp_memory_db("keyword-scores-0");
-        let q = "quasarmarker";
-        let row = serde_json::json!({ "memId": "turn:quasarmarker", "role": "session", "sessionId": "s1", "turnIndex": 0,
-            "dateMs": chrono::Utc::now().timestamp_millis(), "content": "The penguin walks across the ice and eats fish." });
-        memory_index_batch(&mut conn, &[row], Some(&engine)).unwrap();
-        let fts_query = build_fts_match(Some(q), &[], true, &SynonymLookup::new());
-        let candidates = memory_search_fts_candidates(&conn, &fts_query, None, None, 100, SnippetMarks::Brackets).unwrap();
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].rank, 0.0);
-        let params = serde_json::json!({ "ignoreDate": true, "limit": 100 });
-        for engine in [None, Some(&engine)] {
-            let found: Vec<Value> = memory_search(&conn, q, &params, &SynonymLookup::new(), engine).unwrap();
-            assert_eq!(found.len(), 1, "engine: {}", engine.is_some());
-            assert_eq!(found[0]["memId"], "turn:quasarmarker");
-        }
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
