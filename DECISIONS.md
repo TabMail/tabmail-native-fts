@@ -247,4 +247,8 @@ archives of any size.
 
 ## ADR-NF-030: Memory Search Takes the Ids of a Searched Value
 
-- **[Full ADR](Companion/Decisions/Active/adr-nf-030-memory-search-takes-the-ids-of-a-searched-value.md)** — `memorySearch` optional `ids` (10-char `[0-9a-z]` keyed ids, deduplicated, at most `MEMORY_SEARCH_MAX_IDS` 100, others left out) ORed into the keyword expression as exact words (`with_search_ids`); vector leg embeds `q` only; empty `q` lists and ignores ids; a query keeping a `NOT` gets no ids (ADR-NF-019); id matches are keyword candidates (ADR-NF-020); no capability flag.
+- **[Full ADR](Companion/Decisions/Active/adr-nf-030-memory-search-takes-the-ids-of-a-searched-value.md)** — `memorySearch` optional `ids` (10-char `[0-9a-z]` keyed ids, deduplicated, at most `MEMORY_SEARCH_MAX_IDS` 100, others left out) ORed into the keyword expression as exact words (`memory_fts_query`); vector leg embeds `q` only; empty `q` lists and ignores ids; a query keeping a `NOT` gets no ids (ADR-NF-019); id matches are keyword candidates (ADR-NF-020); no capability flag.
+
+## ADR-NF-031: Memory Search Matches Only the Text
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-031-memory-search-matches-only-the-text.md)** — `memory_fts_query` writes the whole keyword expression, searched ids included, as `{content} : (…)`, so `memId` / `role` / `sessionId` never match (every chat has role `session`, a synonym of `meeting`; #15); both keyword reads; nothing stored changes, no rebuild, no capability flag; mail `msgId` not covered.
