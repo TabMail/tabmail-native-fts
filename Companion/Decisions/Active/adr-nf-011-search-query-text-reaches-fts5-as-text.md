@@ -1,6 +1,7 @@
 # ADR-NF-011: Search Query Text Reaches FTS5 as Text
 
-**Status:** Accepted (2026-10-18; both apostrophe spellings added 2026-10-22, native-fts #31). Callers: Thunderbird (email search tool, memory search tool,
+**Status:** Accepted (2026-10-18; both apostrophe spellings added 2026-10-22, native-fts #31; the marks
+that end a word, and both spellings in a field, 2026-12-22, native-fts #38 and #39). Callers: Thunderbird (email search tool, memory search tool,
 Chat History search), TabMail Voice (memory search). No wire change.
 
 ## Context
@@ -44,9 +45,12 @@ In Thunderbird a failed search reaches the chat tools as an error, and Chat Hist
    are read differently (see Consequences). A word keeps its apostrophes, except quote marks at
    either end (`'budget'`) and one possessive `'s` (straight or typographic), which are removed:
    quoted, `O'Brien` is the phrase `o brien` the tokenizer indexed, and `John's` searches `John`,
-   as 0.11.8 effectively did (only one trailing `*`, then trailing `/` and `?`, then the quote
-   marks, then the possessive are removed from a word; the possessive is found at the end of the
-   word's text, so `Sarah's.` and `(Sarah's)` read as `Sarah's`). A possessive looks up its
+   as 0.11.8 effectively did. In order, one trailing `*`, the marks that end the word (`/ ? . , !`,
+   with any quote marks among them), the quote marks that start it, then the possessive are removed.
+   So the last word of a sentence searches as the word alone does, synonyms and both spellings
+   included (`don't.`, `O'Brien,`, `meeting.`; #38), and a short one gets no prefix star from its
+   mark (`Inc.` searches `Inc`). A mark inside or before a word stays (`3.14`, `example.com`,
+   `.pdf`). The possessive is found at the end of the word's text, so `(Sarah's)` reads as `Sarah's`. A possessive looks up its
    synonyms with the `s`, as 0.11.8 did: `comment's` gets the group of `comments`, and `client's`
    (`clients` has none) stays a word, so it does not take the prefix star off the words beside it.
    Its removed `s` counts toward the 4 bytes (`Tom's` searches
@@ -58,11 +62,13 @@ In Thunderbird a failed search reaches the chat tools as an error, and Chat Hist
    starting with t (32 to 106 ms median on a 40,000-message archive), and `"don't"*` finds
    "Don took". The joined spelling is a plain word (`("we'll"* OR "well"*)`, `("I'm" OR "Im")`).
    A spelling group is not a synonym group: it leaves its neighbours' prefix stars alone
-   (`don't forg` finds "forget"). A field's value keeps one spelling, as typed.
+   (`don't forg` finds "forget"). A word given to a field searches both
+   spellings too, `from_:("o'brien"* OR "obrien"*)`, since an address holds no apostrophe:
+   `from:o'brien` finds obrien@example.com (#39). It gets no synonyms, and a phrase stays as typed.
 3. A word expanding to synonyms becomes the generated `(a OR b …)` group; when any group
    (synonyms or spellings) is present every term is joined with an explicit `AND`. Whether a
-   group is present is read from the terms as written (only a group starts with `(`; the builder
-   records which are synonym groups), so it can't disagree with how fields took their values (a
+   group is present is read from the terms as written (only a group, a field's included, ends with
+   `)`; the builder records which are synonym groups), so it can't disagree with how fields took their values (a
    separate pre-scan did, for runs of empty fields like `from: to: meeting`).
 4. A capital `AND`, `OR` or `NOT` (FTS5's operators are case-sensitive) standing between two
    written terms stays that operator, in place of the join: `from:"a@example.com" OR
@@ -79,11 +85,9 @@ In Thunderbird a failed search reaches the chat tools as an error, and Chat Hist
    a kept `NOT` excludes: without a group (synonyms or spellings), the rest of the run of words
    (`alice NOT carol zebra` is alice NOT (carol zebra), as in 0.11.8); with one, the explicit
    `AND` leaves it only the next term.
-   The hybrid column filter keeps joining the scoped terms with a space, as before, so a kept
-   `NOT` is not applied to hybrid vector candidates: `budget NOT from:bob@example.com` (an FTS5
-   error in 0.11.8, as `budget` has synonyms) returns bob's mail through the vector side, as
-   `numbers NOT from:bob@example.com` already did in 0.11.8. Tracked as native-fts #21, to land
-   before this helper is released.
+   The hybrid column filter joins the scoped terms of one alternative with `AND` (a field's value may
+   be a group, #39). A query that keeps a `NOT` is answered by keyword alone, with no vector
+   candidates (#21, ADR-NF-019).
 5. Column scoping is the caller's list: `build_fts_match(q, columns, …)`. Mail search passes
    `QUERY_COLUMNS` (the documented `subject from to cc bcc body`, plus `from_ to_`), matched
    case-insensitively and written as the shard column; `name:word`, `name:"phrase"` and
@@ -116,13 +120,17 @@ In Thunderbird a failed search reaches the chat tools as an error, and Chat Hist
   letter or digit beside a synonym group hides no match;
   `db::tests::test_search_finds_words_with_apostrophes` and its memory twin find `O'Brien`,
   `O’Brien`, `don't forget`, `Don't` and `Don’t` in the text spelling them either way, never
-  "Don took" (one-letter last part), with a neighbour's prefix star kept (`don't forg`), both
-  spellings excluded by `lunch NOT don't`, and `subject:O'Brien` exact (each red on the #14
+  "Don took" (one-letter last part), with a neighbour's prefix star kept (`don't forg`), and both
+  spellings excluded by `lunch NOT don't` (each red on the #14
   builder or under its #31 mutant: no spellings, typed spelling always starred, spelling group
-  treated as a synonym group, NOT operand without spellings, `name:value` field value with
-  spellings, no AND join); `query::tests::a_word_with_an_inner_apostrophe_searches_both_spellings`
-  pins the written groups, including the `name: value` field site (a group there would cut the
-  hybrid column filter and answer an FTS5 error), a user's star on both spellings, the one-letter
+  treated as a synonym group, NOT operand without spellings, no AND join), and both spellings for
+  a word a sentence mark ends and, in mail, for a field's value;
+  `db::tests::test_search_finds_a_sender_by_the_spelling_in_the_address` finds a sender by the name
+  and by the address; `query::tests::the_marks_that_end_a_word_are_not_part_of_it` compares each
+  marked word with the word alone; `db::tests::test_the_column_filter_of_any_query_keeps_what_the_keywords_find`
+  runs the hybrid column filter of 3,000 seeded random queries and checks that it keeps every row
+  the keywords find; `query::tests::a_word_with_an_inner_apostrophe_searches_both_spellings`
+  pins the written groups, including both field sites (`name:value`, `name: value`), a user's star on both spellings, the one-letter
   rule counting characters (`c'è`), and a possessive counting toward the 4 bytes; the
   `QUERY_FRAGMENTS` fuzz holds `don't`, `O’Brien` and `I'm`, so both seeded fuzz tests build
   spelling groups beside every operator, field and punctuation (red without the AND join), and
