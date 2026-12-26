@@ -84,6 +84,11 @@ class TestRustHelperProcess(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def _helper_command(self):
+        """The helper logging into this test's folder: without --log-dir it writes to ~/.tabmail/logs and
+        pushes the logs of the helper in use out of there."""
+        return [self.rust_helper_path, "--log-dir", os.path.join(self.temp_dir, "logs")]
+
     def assert_success(self, response, msg=""):
         if response is None:
             self.fail(f"{msg} - No response from helper")
@@ -93,10 +98,10 @@ class TestRustHelperProcess(unittest.TestCase):
 
     def test_full_workflow_rust(self):
         proc = subprocess.Popen(
-            [self.rust_helper_path],
+            self._helper_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
 
         try:
@@ -215,10 +220,10 @@ class TestRustHelperProcess(unittest.TestCase):
         """With the embedding model loaded, a memory search (hybrid: keyword and
         vector) returns previews of the length asked, and whole rows without it."""
         proc = subprocess.Popen(
-            [self.rust_helper_path],
+            self._helper_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _send_message(proc, {"id": "1", "method": "hello", "params": {"addonVersion": "1.2.1"}})
@@ -278,7 +283,7 @@ class TestRustHelperProcess(unittest.TestCase):
     def test_scoped_search_with_embeddings_finds_only_the_field(self):
         """With the embedding model loaded (hybrid search), a field scopes mail search to its
         column, and memory search reads "from:" as text."""
-        proc = subprocess.Popen([self.rust_helper_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(self._helper_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             _send_message(proc, {"id": "1", "method": "hello", "params": {"addonVersion": "1.9.1"}})
             self.assert_success(_read_message(proc), "hello")
@@ -336,7 +341,7 @@ class TestRustHelperProcess(unittest.TestCase):
     def test_search_sort_over_the_wire(self):
         """`search` sorts by the `sort` asked for before it takes the limit, and an unknown `sort` is
         answered with an error (the helper keeps answering)."""
-        proc = subprocess.Popen([self.rust_helper_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(self._helper_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             _send_message(proc, {"id": "1", "method": "hello", "params": {"addonVersion": "1.9.1"}})
             self.assert_success(_read_message(proc), "hello")
@@ -386,10 +391,10 @@ class TestRustHelperProcess(unittest.TestCase):
         function on that helper."""
         os.makedirs(profile, exist_ok=True)
         proc = subprocess.Popen(
-            [self.rust_helper_path],
+            self._helper_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         _send_message(proc, {"id": "1", "method": "hello", "params": {"addonVersion": "1.2.1"}})
         self.assert_success(_read_message(proc), "hello")
@@ -448,7 +453,6 @@ class TestRustHelperProcess(unittest.TestCase):
             proc.kill()
             proc.wait()
         proc.stdout.close()
-        proc.stderr.close()
 
     def test_memory_search_with_dates_keeps_the_matches_within_them(self):
         """With the embedding model loaded, a memory search with dates returns its
@@ -494,10 +498,10 @@ class TestRustHelperProcess(unittest.TestCase):
         without, and with a field in the query: the helper caps the limit so the vector candidates
         it asks for stay within the 4,096 sqlite-vec answers."""
         proc = subprocess.Popen(
-            [self.rust_helper_path],
+            self._helper_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _send_message(proc, {"id": "1", "method": "hello", "params": {"addonVersion": "1.2.1"}})
@@ -561,10 +565,10 @@ class TestRustHelperProcess(unittest.TestCase):
         Also tests that FTS search works during rebuild (between batches).
         """
         proc = subprocess.Popen(
-            [self.rust_helper_path],
+            self._helper_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
 
         try:

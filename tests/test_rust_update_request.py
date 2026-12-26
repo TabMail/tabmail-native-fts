@@ -106,6 +106,8 @@ class TestRustUpdateRequest(unittest.TestCase):
 
         # Copy helper into a writable location so it can self-update (overwrite itself).
         self.local_helper = self.bin_dir / "fts_helper"
+        # Without --log-dir it writes to ~/.tabmail/logs and pushes the logs of the helper in use out of there.
+        self.log_dir = self.bin_dir / "logs"
         shutil.copy2(self.rust_helper_path, self.local_helper)
         os.chmod(self.local_helper, 0o755)
 
@@ -154,10 +156,10 @@ class TestRustUpdateRequest(unittest.TestCase):
         sig_b64 = _sign_ed25519_base64(self.private_key_pem, msg)
 
         proc = subprocess.Popen(
-            [str(self.local_helper)],
+            [str(self.local_helper), "--log-dir", str(self.log_dir)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
 
         try:
@@ -214,10 +216,10 @@ class TestRustUpdateRequest(unittest.TestCase):
         sig_b64 = _sign_ed25519_base64(self.private_key_pem, msg)
 
         proc = subprocess.Popen(
-            [str(self.local_helper)],
+            [str(self.local_helper), "--log-dir", str(self.log_dir)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
 
         try:

@@ -572,9 +572,11 @@ pub fn ensure_fts5_available(conn: &Connection) -> anyhow::Result<()> {
             log::info!("✅ SQLite FTS5 probe succeeded");
             Ok(())
         }
-        Err(e) => {
+        Err(e) if e.to_string().contains("no such module: fts5") => {
             bail!("SQLite FTS5 is not available in this build: {e}");
         }
+        // A full disk, a locked or a read-only file says so itself (#43).
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -5247,6 +5249,33 @@ pub(crate) mod tests {
 
     fn result_ids(results: &[Value]) -> Vec<String> {
         results.iter().map(|r| r["uniqueId"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// A database that cannot be written says why; only a SQLite without FTS5 is reported as one (#43).
+    #[test]
+    fn the_fts5_check_blames_fts5_only_when_it_is_missing() {
+        let (profile, path, conn, _) = temp_email_db("fts5-check");
+        ensure_fts5_available(&conn).unwrap();
+        let check = |conn: &Connection| ensure_fts5_available(conn).unwrap_err().to_string();
+
+        let read_only = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(check(&read_only), "attempt to write a readonly database");
+
+        let other = Connection::open(&path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(check(&other), "database is locked");
+        conn.execute_batch("ROLLBACK").unwrap();
+
+        // A database that may hold one page only: SQLite answers as on a full disk.
+        let full = Connection::open_in_memory().unwrap();
+        full.query_row("PRAGMA max_page_count = 1", [], |_| Ok(())).unwrap();
+        assert_eq!(check(&full), "fts5: error creating shadow table __tabmail_fts5_probe_data: database or disk is full");
+
+        let without_fts5 = Connection::open_in_memory().unwrap();
+        assert_eq!(unsafe { rusqlite::ffi::sqlite3_drop_modules(without_fts5.handle(), std::ptr::null_mut()) }, 0);
+        assert_eq!(check(&without_fts5), "SQLite FTS5 is not available in this build: no such module: fts5");
+        let _ = std::fs::remove_dir_all(profile);
     }
 
     /// With the model loaded, text that leaves no keyword term (`-- ?`, `AND`, `""`) or only a
