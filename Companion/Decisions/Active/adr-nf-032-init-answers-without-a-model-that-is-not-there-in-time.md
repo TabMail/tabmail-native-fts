@@ -28,7 +28,7 @@ helper 0.12.6: 5 and 10 Mbit/s never finished in seven starts, 20 Mbit/s took 36
    other's unfinished file in place.
 6. The download of a new helper (`updateRequest`) gets 45 s instead of 30 s. The add-on waits 60 s for the answer and
    then sends `init` to the same helper, which cannot answer it before the download has ended. So a limit on standing
-   still alone would cost a slow line its search for the session, and the whole time stays limited.
+   still alone would leave a slow line without search for some minutes at that start, and the whole time stays limited.
 
 ## Consequences
 
@@ -38,7 +38,8 @@ helper 0.12.6: 5 and 10 Mbit/s never finished in seven starts, 20 Mbit/s took 36
   or when Thunderbird quits in a refill's first 5,000 emails. "Full Reindex" in the settings fills them in.
 - `rebuildEmbeddingsStart` without a model answers an error, as before; the add-on asks again at its next start.
 - An index that already has embeddings, whose model file is gone: mail indexed in a session without the model stays
-  without embeddings, as before when the download failed.
+  without embeddings, as before when the download failed ("Full Reindex" fills them in). New with this decision only for a
+  download of 50 to 60 s, about 12 to 14.6 Mbit/s, which `init` used to wait for.
 - A session shorter than the download keeps nothing of it, and the next start begins from zero.
 - Not done: keeping part of a download, and using the model within the session.
 
