@@ -252,3 +252,7 @@ archives of any size.
 ## ADR-NF-031: Memory Search Matches Only the Text
 
 - **[Full ADR](Companion/Decisions/Active/adr-nf-031-memory-search-matches-only-the-text.md)** — `memory_fts_query` writes the whole keyword expression, searched ids included, as `{content} : (…)`, so `memId` / `role` / `sessionId` never match (every chat has role `session`, a synonym of `meeting`; #15); both keyword reads; nothing stored changes, no rebuild, no capability flag; mail `msgId` not covered.
+
+## ADR-NF-032: `init` Answers Without a Model That Is Not There in Time
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-032-init-answers-without-a-model-that-is-not-there-in-time.md)** — #102, slow connection / first start / `hasEmbeddings: false` / 60 s native RPC timeout: the model downloads on its own thread, `init` waits `INIT_MODEL_WAIT_SECS` (50 s from its start; 100 s with `modelDir`), then answers by words only; `DOWNLOAD_STALL_SECS` instead of a total limit; a late model is used from the next start only (the add-on refills only at `vecDocs` 0); temporary file per process id; helper update download 45 s.

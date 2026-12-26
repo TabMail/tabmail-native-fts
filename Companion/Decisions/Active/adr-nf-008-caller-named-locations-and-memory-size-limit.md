@@ -32,6 +32,8 @@ The helper must not know who runs it: no client modes, no client names.
 2. **`init` `modelDir`** (absolute path). The model is downloaded to and loaded from there.
    Absent: `~/.tabmail/models/all-MiniLM-L6-v2`. A relative or empty value gets an error
    response and opens nothing; the helper stays in pre-init and accepts another `init`.
+   *Amended 2026-12-26, ADR-NF-032: each helper downloads through a temporary file of its own name, and `init` waits
+   longer for the download when `modelDir` is given.*
 3. **Memory size limit**, in bytes, chosen by the client:
    - `memoryIndexBatch` takes an optional `maxBytes`. After inserting, the helper removes the
      oldest rows (by `dateMs`, then rowid) from `memory_fts`, `memory_meta`, `memory_vec` and

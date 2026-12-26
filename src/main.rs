@@ -1353,6 +1353,7 @@ fn handle_update_request(msg_id: &str, params: &Value) -> anyhow::Result<Value> 
 }
 
 fn handle_init(state: &mut DbState, msg_id: &str, params: &Value) -> anyhow::Result<Value> {
+    let started = std::time::Instant::now();
     // Validate before touching any folder; an invalid value is answered, not fatal.
     let model_dir = match params.get("modelDir") {
         None | Some(Value::Null) => None,
@@ -1426,9 +1427,11 @@ fn handle_init(state: &mut DbState, msg_id: &str, params: &Value) -> anyhow::Res
     );
 
     // Initialize embedding engine (lazy model download on first init).
-    // If download or load fails, we continue in FTS-only mode (graceful degradation).
+    // If the download fails or is not done in time, or the load fails, we continue in FTS-only mode
+    // (graceful degradation). A model that arrives later is used from the next start, never within this
+    // session: the add-on refills missing embeddings only while no email has any (ADR-NF-032).
     // modelDir: the caller names the model folder; without it, ~/.tabmail/models/….
-    let has_embeddings = match crate::embeddings::download::ensure_model_files(model_dir.as_deref()) {
+    let has_embeddings = match crate::embeddings::download::ensure_model_files(model_dir.as_deref(), started) {
         Ok(model_dir) => match crate::embeddings::engine::EmbeddingEngine::load(&model_dir) {
             Ok(engine) => {
                 log::info!("Embedding engine loaded successfully");
@@ -1441,7 +1444,7 @@ fn handle_init(state: &mut DbState, msg_id: &str, params: &Value) -> anyhow::Res
             }
         },
         Err(e) => {
-            log::warn!("Failed to download model files (FTS-only mode): {:?}", e);
+            log::warn!("No model for this session (FTS-only mode): {:?}", e);
             false
         }
     };
