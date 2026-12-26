@@ -84,6 +84,7 @@ main thread (stdin reader + dispatcher)
         └── owns its read-write connections
         └── on clear/memoryClear locks the reader's connection, closes it, deletes + recreates the files, reopens it (ADR-NF-009)
         └── while idle, converts stale year shards one at a time (ADR-NF-005)
+    model-download thread, only while the model is missing: started by `init`, may outlive it (ADR-NF-032)
 
 Shared: EmbeddingEngine (Arc), SynonymLookup (Arc), Stdout (Arc<Mutex>)
 ```

@@ -24,14 +24,18 @@ helper 0.12.6: 5 and 10 Mbit/s never finished in seven starts, 20 Mbit/s took 36
    refills missing embeddings at a start only when no email has any (`vecDocs` 0). If the model came into use in
    mid-session, new mail would get embeddings and the mail indexed before it would stay without them for good.
 5. The checks are as before: each file's SHA-256 is compared before anything is written, and the file is renamed into
-   place. The temporary file now carries the process id, because two helpers can download at once and one could put the
+   place, now with `write_replacing`, as the notices are. The temporary file carries the process id, because two helpers can download at once and one could put the
    other's unfinished file in place.
-6. The download of a new helper (`updateRequest`) gets 45 s instead of 30 s. The add-on ends the helper 60 s after the
-   request, and checking and installing come after the download, so a limit on standing still alone would not help here.
+6. The download of a new helper (`updateRequest`) gets 45 s instead of 30 s. The add-on waits 60 s for the answer and
+   then sends `init` to the same helper, which cannot answer it before the download has ended. So a limit on standing
+   still alone would cost a slow line its search for the session, and the whole time stays limited.
 
 ## Consequences
 
 - On a slow line the first session searches by words only; the next start has the model and refills.
+- The add-on refills when its own engine starts, with Thunderbird. It sees an email with embeddings as a sign that nothing
+  is missing, so mail stays without them when the helper alone starts again after the download and then indexes new mail,
+  or when Thunderbird quits in a refill's first 5,000 emails. "Full Reindex" in the settings fills them in.
 - `rebuildEmbeddingsStart` without a model answers an error, as before; the add-on asks again at its next start.
 - An index that already has embeddings, whose model file is gone: mail indexed in a session without the model stays
   without embeddings, as before when the download failed.
@@ -57,4 +61,4 @@ Thunderbird 162 with a new profile of six emails, the model served locally at a 
 ## Tests
 
 `embeddings::download::tests`: an answer in time while the download goes on beside it, a download that stands still, a
-wrong hash, a folder that lacks one file, and a second helper's temporary file, against a local server.
+wrong hash, a folder that lacks one file, a file that cannot be put in place, and a second helper's temporary file, against a local server.

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::io::Read;
+use std::io::{Read, Write};
 
 use anyhow::{bail, Context};
 use sha2::{Digest, Sha256};
@@ -59,11 +59,12 @@ fn credited_helper_version(notices: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-/// Writes `text` to `dest`: to a file beside it that only this process uses, then renamed into
+/// Writes `content` to `dest`: to a file beside it that only this process uses, then renamed into
 /// place, so a reader never sees a partial file. Replaces what is there.
-fn write_replacing(dest: &Path, text: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_replacing(dest: &Path, content: &[u8]) -> anyhow::Result<()> {
     let staged = with_suffix(dest, &format!(".{}{}", std::process::id(), config::update::STAGED_SUFFIX));
-    let written = std::fs::write(&staged, text)
+    let written = std::fs::File::create(&staged)
+        .and_then(|mut file| file.write_all(content).and_then(|()| file.sync_all()))
         .with_context(|| format!("failed writing {}", staged.display()))
         .and_then(|_| {
             std::fs::rename(&staged, dest).with_context(|| format!("failed replacing {}", dest.display()))

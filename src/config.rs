@@ -38,8 +38,8 @@ pub mod update {
     // because you cannot overwrite a running .exe).
     pub const STAGED_SUFFIX: &str = ".new";
 
-    // The whole download of a new helper. The add-on ends the helper 60 s after asking for the update,
-    // and the new binary is still checked and put in place after the download.
+    // The whole download of a new helper. The add-on waits 60 s for the update's answer and then sends
+    // `init` to the same helper, which cannot answer it before the download has ended.
     pub const DOWNLOAD_TIMEOUT_SECS: u64 = 45;
 
     /// The third-party notices file every installer puts next to the helper (ADR-NF-024).

@@ -8,7 +8,7 @@
 // Files are verified against known SHA256 hashes to ensure integrity.
 
 use std::fs;
-use std::io::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -61,11 +61,11 @@ impl Source {
 /// `started` is when `init` began: a download that is not done in time goes on for as long as the helper
 /// runs, and the model is used from the helper's next start (ADR-NF-032).
 pub fn ensure_model_files(dir_override: Option<&Path>, started: Instant) -> anyhow::Result<PathBuf> {
-    model_files_by(model_dir(dir_override)?, Source::cdn(), started + model_wait(dir_override))
+    model_files_by(model_dir(dir_override)?, Source::cdn(), model_deadline(dir_override, started))
 }
 
-fn model_wait(dir_override: Option<&Path>) -> Duration {
-    Duration::from_secs(match dir_override {
+fn model_deadline(dir_override: Option<&Path>, started: Instant) -> Instant {
+    started + Duration::from_secs(match dir_override {
         None => config::embedding::INIT_MODEL_WAIT_SECS,
         Some(_) => config::embedding::INIT_MODEL_WAIT_OWN_FOLDER_SECS,
     })
@@ -144,25 +144,7 @@ fn download_and_verify(url: &str, dest: &Path, expected_sha256: &str, stall: Dur
 
     log::info!("SHA256 verified for {} ({})", filename, &actual_hash[..12]);
 
-    // Written beside it and renamed, so only a whole file is ever in place. The name is this process's own:
-    // two helpers can download at once, and a shared one could be put in place while the other still writes it.
-    let tmp_path = dest.with_extension(format!("{}.tmp", std::process::id()));
-    let written = write_and_rename(&tmp_path, dest, &body);
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    written
-}
-
-fn write_and_rename(tmp_path: &Path, dest: &Path, body: &[u8]) -> anyhow::Result<()> {
-    let mut file = fs::File::create(tmp_path)
-        .with_context(|| format!("failed to create {}", tmp_path.display()))?;
-    file.write_all(body)?;
-    file.sync_all()?;
-    drop(file);
-
-    fs::rename(tmp_path, dest)
-        .with_context(|| format!("failed to rename {} -> {}", tmp_path.display(), dest.display()))
+    crate::self_update::write_replacing(dest, &body)
 }
 
 /// Get the user's home directory.
@@ -177,7 +159,7 @@ fn dirs_home() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
     const NAMES: [&str; 3] = ["model.safetensors", "tokenizer.json", "config.json"];
@@ -272,8 +254,8 @@ mod tests {
         assert!(within(STALL * 15, || model_files_exist(&dir)), "the download ended: {:?}", names(&dir));
         assert!(NAMES.iter().all(|n| fs::read(dir.join(n)).unwrap() == body(n, 30)));
         // The next start needs no server.
-        let nowhere = Source { base: "http://127.0.0.1:1".into(), files: vec![], stall: STALL };
-        assert_eq!(model_files_by(dir.clone(), nowhere, Instant::now()).unwrap(), dir);
+        let nowhere = Source { base: "http://127.0.0.1:1".into(), ..source(30, 99) };
+        assert_eq!(model_files_by(dir.clone(), nowhere, Instant::now() + STALL).unwrap(), dir);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -285,7 +267,7 @@ mod tests {
             for name in NAMES.iter().filter(|n| **n != missing) {
                 fs::write(dir.join(name), body(name, 1)).unwrap();
             }
-            model_files_by(dir.clone(), source(1, 1), Instant::now() + STALL).unwrap();
+            model_files_by(dir.clone(), source(1, 9), Instant::now() + STALL * 5).unwrap();
             assert_eq!(fs::read(dir.join(missing)).unwrap(), body(missing, 1));
             fs::remove_dir_all(&dir).unwrap();
         }
@@ -295,8 +277,10 @@ mod tests {
     fn the_answer_keeps_within_what_each_client_waits() {
         // The add-on ends the helper after 60 s; Voice, which names its model folder, after 300 s, and
         // the model file had 90 s before.
-        assert!(model_wait(None) <= Duration::from_secs(50));
-        let own = model_wait(Some(Path::new("/models")));
+        let started = Instant::now();
+        let wait = |dir| model_deadline(dir, started) - started;
+        assert_eq!(wait(None), Duration::from_secs(50));
+        let own = wait(Some(Path::new("/models")));
         assert!(own >= Duration::from_secs(90) && own <= Duration::from_secs(200), "{own:?}");
     }
 
@@ -327,6 +311,15 @@ mod tests {
         let error = model_files_by(dir.clone(), source, Instant::now() + STALL * 5).unwrap_err();
         assert!(format!("{error:?}").contains("SHA256 mismatch"), "{error:?}");
         assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_put_in_place_leaves_nothing_behind() {
+        let dir = folder("in-the-way");
+        fs::create_dir_all(dir.join(NAMES[0]).join("something")).unwrap();
+        model_files_by(dir.clone(), source(1, 9), Instant::now() + STALL * 5).unwrap_err();
+        assert_eq!(names(&dir), [NAMES[0]]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
