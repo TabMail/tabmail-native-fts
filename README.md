@@ -269,6 +269,9 @@ Logs are written to `~/.tabmail/logs/fts_helper.log`, or to the folder given wit
 `--log-dir <absolute path>`. `--log-level <off|error|warn|info|debug>` sets the level (debug by
 default); `off` writes no log file. TabMail Voice starts its copy with `--log-level off`.
 
+Warnings also go to stderr, and so does a line per log line while the log file cannot be written.
+A client reads the helper's stderr or discards it: a full, unread pipe stops the helper.
+
 - Logs rotate automatically at **10 MB**
 - **5 backup files** are kept
 - Maximum disk use: **about 50 MB**

@@ -1403,25 +1403,29 @@ pub fn memory_read_by_timestamp(
     Ok(results)
 }
 
-/// Get debug sample from memory database
-pub fn memory_debug_sample(conn: &Connection) -> anyhow::Result<Vec<Value>> {
-    log::info!("Getting memory debug sample");
-    let mut stmt = conn.prepare(
-        r#"
+/// SQLite takes the entries from the date index, and only theirs from `memory_fts`.
+const MEMORY_DEBUG_SAMPLE_SQL: &str = r#"
         SELECT fts.memId, fts.role, fts.content, meta.dateMs
         FROM memory_fts fts
         JOIN memory_meta meta ON fts.rowid = meta.rowid
         ORDER BY meta.dateMs DESC
         LIMIT ?1
-        "#,
-    )?;
+        "#;
+
+/// The newest entries, each with the start of its text (`config::sqlite::DEBUG_SAMPLE_PREVIEW_CHARS`).
+pub fn memory_debug_sample(conn: &Connection) -> anyhow::Result<Vec<Value>> {
+    log::info!("Getting memory debug sample");
+    let mut stmt = conn.prepare(MEMORY_DEBUG_SAMPLE_SQL)?;
 
     let mut rows = stmt.query(params![config::sqlite::SEARCH_DEBUG_SAMPLE_LIMIT])?;
     let mut out: Vec<Value> = vec![];
     while let Some(r) = rows.next()? {
         let mem_id: String = r.get(0)?;
         let role: String = r.get(1)?;
-        let content: String = r.get(2)?;
+        let mut content: String = r.get(2)?;
+        if let Some((end, _)) = content.char_indices().nth(config::sqlite::DEBUG_SAMPLE_PREVIEW_CHARS) {
+            content.truncate(end);
+        }
         let date_ms: i64 = r.get(3)?;
         out.push(serde_json::json!({
             "memId": mem_id,
@@ -4217,6 +4221,46 @@ pub(crate) mod tests {
             assert_eq!(kept, shown, "{}", row["memId"]);
         }
         drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The debug sample is the newest entries, newest first (one written later before one of the same
+    /// time), each with the start of its text: ten entries of any length stay far below the
+    /// native-message cap (#32). Only the entries it returns are read from `memory_fts`.
+    #[test]
+    fn the_debug_sample_is_the_start_of_the_newest_entries() {
+        let (dir, mut conn) = temp_memory_db("debug-sample");
+        let limit = config::sqlite::SEARCH_DEBUG_SAMPLE_LIMIT as usize;
+        let max = config::sqlite::DEBUG_SAMPLE_PREVIEW_CHARS;
+        let now = chrono::Utc::now().timestamp_millis();
+        let long = "é".repeat(200_000);
+        // The older an entry, the later it is written; the two newest share a time.
+        let rows: Vec<Value> = (0..limit + 5)
+            .rev()
+            .map(|age| serde_json::json!({
+                "memId": format!("turn:{age}"), "role": "session", "sessionId": "s", "turnIndex": 0,
+                "content": if age == 1 { "short é".to_string() } else { long.clone() },
+                "dateMs": now - age.max(1) as i64 * 1000,
+            }))
+            .collect();
+        memory_index_batch(&mut conn, &rows, None).unwrap();
+
+        let sample = memory_debug_sample(&conn).unwrap();
+        let ids: Vec<&str> = sample.iter().map(|row| row["memId"].as_str().unwrap()).collect();
+        assert_eq!(ids, (0..limit).map(|age| format!("turn:{age}")).collect::<Vec<_>>());
+        for (age, row) in sample.iter().enumerate() {
+            let expected = if age == 1 { "short é".to_string() } else { "é".repeat(max) };
+            assert_eq!(*row, serde_json::json!({
+                "memId": format!("turn:{age}"), "role": "session", "content": expected, "dateMs": now - age.max(1) as i64 * 1000,
+            }));
+        }
+
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {MEMORY_DEBUG_SAMPLE_SQL}")).unwrap()
+            .query_map(params![limit as i64], |r| r.get(3)).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        // The entries by the date index, then one memory_fts row each ("0:=" is a lookup by rowid).
+        assert_eq!(plan, ["SCAN meta USING COVERING INDEX memory_meta_dateMs", "SCAN fts VIRTUAL TABLE INDEX 0:="]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

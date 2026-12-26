@@ -124,6 +124,9 @@ pub mod sqlite {
     pub const MEMORY_SEARCH_ID_LENGTH: usize = 10;
     pub const SEARCH_SNIPPET_TOKENS: i64 = 16;
     pub const SEARCH_DEBUG_SAMPLE_LIMIT: i64 = 10;
+    /// Characters of an entry's text one `memoryDebugSample` row returns: an entry has no maximum
+    /// length, and a reply past Thunderbird's 1 MiB native-message cap ends the connection (#32).
+    pub const DEBUG_SAMPLE_PREVIEW_CHARS: usize = 200;
     pub const QUERY_BY_DATE_RANGE_DEFAULT_LIMIT: i64 = 1000;
     /// Default page size for `listMsgIdRange` when the caller omits `limit`
     /// (the addon normally passes its own FOLDER_RECON_KEYS_CHUNK).

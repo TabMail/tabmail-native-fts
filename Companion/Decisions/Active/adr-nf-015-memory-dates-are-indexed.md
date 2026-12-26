@@ -31,8 +31,10 @@ whose `IF NOT EXISTS` statements complete it, instead of failing the index, and 
   - The hybrid search's vector date filter (ADR-NF-016, #26): its eligible rowids come from a
     `memory_meta` date range, now a covering-index range search.
 - **Queries whose plan is unchanged:** the keyword searches with dates still start from the
-  `memory_fts` MATCH and look up `memory_meta` by rowid. `memoryDebugSample` still scans
-  `memory_fts` (#32).
+  `memory_fts` MATCH and look up `memory_meta` by rowid.
+- **`memoryDebugSample`** scanned `memory_fts` on SQLite 3.46.0. On 3.54.1 the same query starts
+  from this index and reads only its ten entries; a test pins that plan. Each entry's text is cut to
+  `config::sqlite::DEBUG_SAMPLE_PREVIEW_CHARS`, as ten whole ones could pass the 1 MiB cap (#32).
 
 Results are unchanged, including the order of entries sharing a millisecond: the listing and
 `memoryRead` now order them by `rowid` (the order they were written), as the oldest-first removal

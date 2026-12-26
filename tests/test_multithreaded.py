@@ -135,11 +135,12 @@ class TestMultiThreadedDispatch(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def _start_process(self):
+        # Without --log-dir it writes to ~/.tabmail/logs and pushes the logs of the helper in use out of there.
         return subprocess.Popen(
-            [self.rust_helper_path],
+            [self.rust_helper_path, "--log-dir", os.path.join(self.temp_dir, "logs")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,  # nobody reads it here, and a full pipe would stop the helper
         )
 
     def _hello_and_init(self, proc):
@@ -171,11 +172,10 @@ class TestMultiThreadedDispatch(unittest.TestCase):
         except Exception:
             proc.kill()
             proc.wait(timeout=10)
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except Exception:
-                pass
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Test 1: schemaVersion in hello response

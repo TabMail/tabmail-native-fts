@@ -16,6 +16,7 @@ Native messaging host for full-text search + semantic search. Communicates with 
 
 **Phase A (pre-init, single-threaded):**
 - `hello`, `init`, `updateCheck`, `updateRequest` — handled on main thread
+- `init` with an email index it cannot open (a full disk, a locked or a read-only `fts.db`) ends the helper with no answer: the log's `Fatal error` names SQLite's own error, and `SQLite FTS5 is not available` only when the module is missing (#43). A memory it cannot open is left closed instead (ADR-NF-015)
 - A failed `updateCheck`/`updateRequest` (before or after `init`) is answered with `{ id, error }` through `response_or_error` and the session goes on; until #64 a failure ended the helper with no response, which Thunderbird read as an update and reconnected to (tests: `TestAFailedUpdateIsAnswered`)
 
 **Phase B (post-init, multi-threaded):**
@@ -26,6 +27,7 @@ Native messaging host for full-text search + semantic search. Communicates with 
 ### Shared Resources
 - `EmbeddingEngine` and `SynonymLookup` shared via `Arc`
 - Responses written through `Arc<Mutex<Stdout>>`
+- stderr must be read or discarded by whoever starts the helper: warnings go there, and one line per log line while the log file cannot be written (a full disk, a refused folder). An unread stderr pipe fills, the thread logging stops with the logger's lock, and every request then waits, `clear` or not (#35). Thunderbird and Voice read it; the tests discard it and log into their own folder (#27)
 - `clear`/`memoryClear` in writer locks the reader's connection (`Mutex`), closes it so Windows can delete the files, recreates, reopens; a failed delete is an error reply, rows kept; a clear that could not reopen leaves an in-memory stand-in that each thread opens again at its next request (`reopen_stand_in`) (ADR-NF-009)
 - Writer settings are set on every writer open of BOTH databases, not only at creation (only `journal_mode` persists in the file): email `set_email_writer_pragmas` (ADR-NF-022, #55), memory `set_memory_writer_pragmas` (ADR-NF-021); both logs checkpoint at 1000 pages with a 12 MiB `journal_size_limit` (email `config::sqlite`, memory `config::memory`). The email log's peak is one batch's transaction (~100 MB at 250 rows, FTS5 merge)
 - `memoryTrim` / `memoryIndexBatch{maxBytes}` trim in the writer: FTS5 `merge` steps reclaim removed rows' segment space before more rows go (started once negative after removing, continued positive so a write between calls never restarts it); budget asked per row and per step; no VACUUM in the trim; the idle writer gives freed pages back afterwards (`compact_memory_step`, incremental vacuum, one-time VACUUM conversion of an older memory, ADR-NF-021); caller with `modelDir` skips the orphan clean-up (ADR-NF-008)
