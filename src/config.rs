@@ -38,7 +38,9 @@ pub mod update {
     // because you cannot overwrite a running .exe).
     pub const STAGED_SUFFIX: &str = ".new";
 
-    pub const DOWNLOAD_TIMEOUT_SECS: u64 = 30;
+    // The whole download of a new helper. The add-on ends the helper 60 s after asking for the update,
+    // and the new binary is still checked and put in place after the download.
+    pub const DOWNLOAD_TIMEOUT_SECS: u64 = 45;
 
     /// The third-party notices file every installer puts next to the helper (ADR-NF-024).
     pub const NOTICES_FILE_NAME: &str = "fts_helper-THIRD_PARTY_NOTICES.txt";
@@ -171,6 +173,17 @@ pub mod embedding {
         "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037";
     pub const CONFIG_JSON_SHA256: &str =
         "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41";
+
+    // How long `init` waits for a model that is still being downloaded, counted from its start; then it
+    // answers without it, and the download goes on. The add-on ends the helper after 60 s, so 10 s are
+    // left for loading the model and the answer. (Opening the databases is inside it: 0.5 s measured
+    // for 400,000 emails.)
+    pub const INIT_MODEL_WAIT_SECS: u64 = 50;
+    // The same for a caller that names its own model folder (`modelDir`): it waits longer for `init`, and
+    // nothing refills what it stores before the model is there (ADR-NF-032).
+    pub const INIT_MODEL_WAIT_OWN_FOLDER_SECS: u64 = 100;
+    // A model download ends only once nothing has arrived for this long, however long it takes in all.
+    pub const DOWNLOAD_STALL_SECS: u64 = 30;
 
     // Local model storage directory (relative to home)
     pub const MODEL_DIR_REL: &str = ".tabmail/models/all-MiniLM-L6-v2";

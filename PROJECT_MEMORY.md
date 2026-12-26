@@ -17,6 +17,7 @@ Native messaging host for full-text search + semantic search. Communicates with 
 **Phase A (pre-init, single-threaded):**
 - `hello`, `init`, `updateCheck`, `updateRequest` — handled on main thread
 - `init` with an email index it cannot open (a full disk, a locked or a read-only `fts.db`) ends the helper with no answer: the log's `Fatal error` names SQLite's own error, and `SQLite FTS5 is not available` only when the module is missing (#43). A memory it cannot open is left closed instead (ADR-NF-015)
+- `init` never waits for the model download longer than its limit; the model then comes into use at the next start, not within the session (ADR-NF-032, #102)
 - A failed `updateCheck`/`updateRequest` (before or after `init`) is answered with `{ id, error }` through `response_or_error` and the session goes on; until #64 a failure ended the helper with no response, which Thunderbird read as an update and reconnected to (tests: `TestAFailedUpdateIsAnswered`)
 
 **Phase B (post-init, multi-threaded):**
