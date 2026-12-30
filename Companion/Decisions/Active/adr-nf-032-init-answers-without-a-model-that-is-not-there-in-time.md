@@ -35,7 +35,8 @@ helper 0.12.6: 5 and 10 Mbit/s never finished in seven starts, 20 Mbit/s took 36
 - On a slow line the first session searches by words only; the next start has the model and refills.
 - The add-on refills when its own engine starts, with Thunderbird. It sees an email with embeddings as a sign that nothing
   is missing, so mail stays without them when the helper alone starts again after the download and then indexes new mail,
-  or when Thunderbird quits in a refill's first 5,000 emails. "Full Reindex" in the settings fills them in.
+  or when Thunderbird quits in a refill's first 5,000 emails. "Full Reindex" in the settings fills them in. (The helper can
+  now fill in only the missing ones, ADR-NF-033; the add-on has to ask for it.)
 - `rebuildEmbeddingsStart` without a model answers an error, as before; the add-on asks again at its next start.
 - An index that already has embeddings, whose model file is gone: mail indexed in a session without the model stays
   without embeddings, as before when the download failed ("Full Reindex" fills them in). New with this decision only for a

@@ -740,6 +740,27 @@ class TestRustHelperProcess(unittest.TestCase):
             self.assertEqual(response["result"]["docs"], 3)
             self.assertEqual(response["result"]["vecDocs"], 3, "All memory embeddings should be restored")
 
+            # 11. A rebuild stopped after two emails: onlyMissing embeds the other three and leaves those two alone
+            def ask(method, params):
+                nonlocal msg_counter
+                msg_counter += 1
+                _send_message(proc, {"id": str(msg_counter), "method": method, "params": params})
+                response = _read_message(proc)
+                self.assert_success(response, f"{method} {params}")
+                return response["result"]
+
+            ask("rebuildEmbeddingsStart", {})
+            ask("rebuildEmbeddingsBatch", {"target": "email", "lastRowid": 0, "batchSize": 2})
+            self.assertEqual(ask("stats", {})["vecDocs"], 2)
+            only_missing = {"target": "email", "lastRowid": 0, "batchSize": 10, "onlyMissing": True}
+            filled = ask("rebuildEmbeddingsBatch", only_missing)
+            self.assertEqual((filled["processed"], filled["embedded"], filled["done"]), (3, 3, True))
+            self.assertEqual(ask("stats", {})["vecDocs"], 5)
+            again = ask("rebuildEmbeddingsBatch", only_missing)
+            self.assertEqual((again["processed"], again["embedded"], again["done"]), (0, 0, True))
+            everything = ask("rebuildEmbeddingsBatch", {"target": "email", "lastRowid": 0, "batchSize": 10})
+            self.assertEqual(everything["embedded"], 5, "without the option every email is embedded again")
+
         finally:
             try:
                 proc.stdin.close()

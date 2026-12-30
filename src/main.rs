@@ -1064,12 +1064,14 @@ fn handle_write_request(
             let target = params.get("target").and_then(|v| v.as_str()).unwrap_or("email");
             let last_rowid = params.get("lastRowid").and_then(|v| v.as_i64()).unwrap_or(0);
             let batch_size = params.get("batchSize").and_then(|v| v.as_i64()).unwrap_or(500);
+            // Emails only: take those that have no embedding. Asked without a start, which clears them all.
+            let only_missing = params.get("onlyMissing").and_then(|v| v.as_bool()).unwrap_or(false);
             let eng = engine.context("Embedding engine not available — cannot rebuild embeddings")?;
             let (new_last, processed, embedded, done) = match target {
                 "memory" => {
                     memory_db::rebuild_memory_embeddings_batch(memory_conn, eng, last_rowid, batch_size)?
                 }
-                _ => crate::fts::db::rebuild_embeddings_batch(email_conn, eng, last_rowid, batch_size)?,
+                _ => crate::fts::db::rebuild_embeddings_batch(email_conn, eng, last_rowid, batch_size, only_missing)?,
             };
             Ok(serde_json::json!({
                 "id": msg_id,
@@ -1235,7 +1237,8 @@ fn hello_capabilities() -> Value {
     // memoryPreviewV1, memoryFilterBeforeLimitV1 and searchSortV1 name behaviour a 0.11.8
     // helper lacks while reporting the same version, so a caller can refuse a request whose
     // answer would be wrong (ADR-NF-018). excerptSourcesV1: the `marks` option and
-    // `readSources` (ADR-NF-028).
+    // `readSources` (ADR-NF-028). rebuildOnlyMissingV1: `rebuildEmbeddingsBatch` with
+    // `onlyMissing` (ADR-NF-033); an older helper ignores it and embeds every email again.
     serde_json::json!({
         "folderMembershipV1": true,
         "folderMembershipSummaryV1": true,
@@ -1243,7 +1246,8 @@ fn hello_capabilities() -> Value {
         "memoryPreviewV1": true,
         "memoryFilterBeforeLimitV1": true,
         "searchSortV1": true,
-        "excerptSourcesV1": true
+        "excerptSourcesV1": true,
+        "rebuildOnlyMissingV1": true
     })
 }
 
@@ -3105,6 +3109,7 @@ mod tests {
             "memoryFilterBeforeLimitV1",
             "searchSortV1",
             "excerptSourcesV1",
+            "rebuildOnlyMissingV1",
         ] {
             assert_eq!(capabilities[flag], true, "{flag}");
         }
