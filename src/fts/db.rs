@@ -1886,18 +1886,28 @@ pub fn rebuild_embeddings_start(conn: &mut Connection) -> anyhow::Result<i64> {
 
 /// Process one batch of email embedding rebuild.
 /// Uses message_meta to iterate by rowid and fetch FTS data from specific shards.
+/// With `only_missing` it takes only the emails that have no embedding (#104). That walk needs no
+/// `rebuild_embeddings_start`, which would clear the others.
 /// Returns (last_rowid, processed_in_batch, embedded_in_batch, done).
 pub fn rebuild_embeddings_batch(
     conn: &mut Connection,
     engine: &EmbeddingEngine,
     last_rowid: i64,
     batch_size: i64,
+    only_missing: bool,
 ) -> anyhow::Result<(i64, i64, i64, bool)> {
     // Step 1: Get next batch of (rowid, shardYear) from message_meta
+    // messages_vec_rowids is sqlite-vec's own table of the rows messages_vec holds: a lookup there reads no vectors.
+    // sqlite_vecs_row_table_lists_exactly_the_stored_vectors fails if an update of sqlite-vec changes it.
+    let missing = if only_missing {
+        "AND NOT EXISTS (SELECT 1 FROM messages_vec_rowids v WHERE v.rowid = message_meta.rowid)"
+    } else {
+        ""
+    };
     let meta_batch: Vec<(i64, i32)> = {
-        let mut stmt = conn.prepare(
-            "SELECT rowid, shardYear FROM message_meta WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2"
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT rowid, shardYear FROM message_meta WHERE rowid > ?1 {missing} ORDER BY rowid ASC LIMIT ?2"
+        ))?;
         let rows = stmt.query_map(params![last_rowid, batch_size], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
@@ -6394,6 +6404,139 @@ pub(crate) mod tests {
             drop(conn);
             let _ = std::fs::remove_dir_all(profile);
         }
+    }
+
+    // --- filling in the search data only where it is missing (#104) ---
+
+    /// Every row of the vector table with its vector, read through sqlite-vec itself.
+    fn stored_vectors(conn: &Connection) -> std::collections::BTreeMap<i64, Vec<u8>> {
+        let mut stmt = conn.prepare("SELECT rowid, embedding FROM messages_vec").unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    /// The add-on's walk, without the clearing start: (emails the walk took, emails it embedded, requests).
+    fn fill_missing(conn: &mut Connection, engine: &EmbeddingEngine, batch_size: i64) -> (i64, i64, usize) {
+        let (mut last, mut taken, mut embedded) = (0, 0, 0);
+        for requests in 1..100 {
+            let (new_last, processed, done_now, done) = rebuild_embeddings_batch(conn, engine, last, batch_size, true).unwrap();
+            assert!(new_last > last || done, "each request goes on from the one before");
+            (last, taken, embedded) = (new_last, taken + processed, embedded + done_now);
+            if done {
+                return (taken, embedded, requests);
+            }
+        }
+        panic!("the walk does not end");
+    }
+
+    fn plain_rows(range: std::ops::Range<i64>) -> Vec<Value> {
+        // Two years, so two shards.
+        range.map(|i| email_row(&format!("acc:/:{i}"), &format!("Subject {i}"), &format!("Body {i}"), mid_year_ms() - (i % 2) * 366 * 86_400_000)).collect()
+    }
+
+    /// Emails indexed before the model was there, then new ones with it: only the first get embedded.
+    #[test]
+    fn emails_indexed_without_the_model_are_filled_in() {
+        let Some(engine) = embedding_engine() else { return };
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-first-start");
+        index_batch(&mut conn, &plain_rows(0..12), None, &mut known_years).unwrap();
+        index_batch(&mut conn, &plain_rows(12..15), Some(&engine), &mut known_years).unwrap();
+        assert_eq!((db_count(&conn).unwrap(), vec_count(&conn)), (15, 3), "the fault: twelve have none");
+        let before = stored_vectors(&conn);
+
+        assert_eq!(fill_missing(&mut conn, &engine, 5), (12, 12, 3));
+        let after = stored_vectors(&conn);
+        assert_eq!(after.keys().copied().collect::<Vec<_>>(), (1..=15).collect::<Vec<_>>());
+        for (rowid, vector) in &before {
+            assert_eq!(&after[rowid], vector, "email {rowid} had its own already");
+        }
+        let expected = engine.embed(&crate::embeddings::text_prep::prepare_email_text("Subject 0", "sender@example.com", "", "Body 0")).unwrap();
+        assert_eq!(after[&1], f32_vec_to_blob(&expected), "the same as indexing makes");
+        assert_eq!(fill_missing(&mut conn, &engine, 5), (0, 0, 1), "nothing is left to do");
+        assert_eq!(rebuild_embeddings_batch(&mut conn, &engine, 0, 20, false).unwrap(), (15, 15, 15, true), "the plain refill takes all");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    /// A refill that was stopped: the emails it had done keep their vectors, the others get theirs.
+    #[test]
+    fn a_stopped_refill_is_filled_in_without_starting_over() {
+        let Some(engine) = embedding_engine() else { return };
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-stopped");
+        index_batch(&mut conn, &plain_rows(0..12), Some(&engine), &mut known_years).unwrap();
+        let full = stored_vectors(&conn);
+        rebuild_embeddings_start(&mut conn).unwrap();
+        rebuild_embeddings_batch(&mut conn, &engine, 0, 4, false).unwrap();
+        assert_eq!(vec_count(&conn), 4, "the fault: eight have none");
+        // A vector no email's text gives, to see whether it is made again.
+        let mark = f32_vec_to_blob(&[0.5; config::embedding::EMBEDDING_DIMS]);
+        conn.execute("DELETE FROM messages_vec WHERE rowid = 2", []).unwrap();
+        insert_vectors(&mut conn, [(2, mark.clone())].into_iter());
+
+        assert_eq!(fill_missing(&mut conn, &engine, 4), (8, 8, 3));
+        let mut expected = full;
+        expected.insert(2, mark);
+        assert_eq!(stored_vectors(&conn), expected);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    /// An email that gets no vector (here: its text is gone, and it is the last of its request) is passed once: the
+    /// ones after it are done and the walk ends. New mail that comes in between has its own vector and is not taken again.
+    #[test]
+    fn an_email_that_cannot_be_embedded_does_not_hold_the_walk() {
+        let Some(engine) = embedding_engine() else { return };
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-failing");
+        index_batch(&mut conn, &plain_rows(0..9), None, &mut known_years).unwrap();
+        let year: i32 = conn.query_row("SELECT shardYear FROM message_meta WHERE rowid = 3", [], |r| r.get(0)).unwrap();
+        conn.execute(&format!("DELETE FROM {} WHERE rowid = 3", fts_table_name(year)), []).unwrap();
+
+        assert_eq!(rebuild_embeddings_batch(&mut conn, &engine, 0, 3, true).unwrap(), (3, 3, 2, false));
+        index_batch(&mut conn, &plain_rows(9..11), Some(&engine), &mut known_years).unwrap();
+        assert_eq!(rebuild_embeddings_batch(&mut conn, &engine, 3, 3, true).unwrap(), (6, 3, 3, false));
+        assert_eq!(rebuild_embeddings_batch(&mut conn, &engine, 6, 4, true).unwrap(), (9, 3, 3, true));
+        assert_eq!(stored_vectors(&conn).into_keys().collect::<Vec<_>>(), [1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    /// `messages_vec_rowids` is sqlite-vec's own table, not part of its documented interface. The query that finds
+    /// emails without a vector reads it, so an update of sqlite-vec that renames it or changes what is in it must fail here.
+    #[test]
+    fn sqlite_vecs_row_table_lists_exactly_the_stored_vectors() {
+        let (profile, _path, mut conn, _) = temp_email_db("fill-row-table");
+        let vector = |i: i64| f32_vec_to_blob(&vec![i as f32; config::embedding::EMBEDDING_DIMS]);
+        let same = |conn: &Connection, expected: Vec<i64>| {
+            let listed: Vec<i64> = conn.prepare("SELECT rowid FROM messages_vec_rowids ORDER BY rowid").unwrap()
+                .query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            assert_eq!(listed, expected);
+            assert_eq!(stored_vectors(conn).into_keys().collect::<Vec<_>>(), expected);
+        };
+        same(&conn, vec![]);
+        // More than one of sqlite-vec's chunks of 1,024.
+        insert_vectors(&mut conn, (1..=1500).map(|i| (i, vector(i))));
+        same(&conn, (1..=1500).collect());
+        conn.execute("DELETE FROM messages_vec WHERE rowid = 7 OR rowid = 1500", []).unwrap();
+        same(&conn, (1..=1499).filter(|i| *i != 7).collect());
+        insert_vectors(&mut conn, [(7, vector(7)), (9000, vector(1))].into_iter());
+        same(&conn, (1..=1499).chain([9000]).collect());
+        conn.execute("DELETE FROM messages_vec", []).unwrap();
+        same(&conn, vec![]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    /// The add-on sees a gap by comparing `docs` and `vecDocs`, so a removed email must not leave its vector behind.
+    #[test]
+    fn a_removed_email_leaves_no_vector_that_would_hide_a_gap() {
+        let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-removed");
+        index_batch(&mut conn, &plain_rows(0..6), None, &mut known_years).unwrap();
+        insert_vectors(&mut conn, (1..=4).map(|i| (i, f32_vec_to_blob(&[1.0; config::embedding::EMBEDDING_DIMS]))));
+        remove_batch(&mut conn, &[serde_json::json!("acc:/:1"), serde_json::json!("acc:/:5")]).unwrap();
+        assert_eq!((db_count(&conn).unwrap(), vec_count(&conn)), (4, 3));
+        assert_eq!(stored_vectors(&conn).into_keys().collect::<Vec<_>>(), [1, 3, 4]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(profile);
     }
 
     // --- date-sorted searches past the pool (#47) ---

@@ -256,3 +256,7 @@ archives of any size.
 ## ADR-NF-032: `init` Answers Without a Model That Is Not There in Time
 
 - **[Full ADR](Companion/Decisions/Active/adr-nf-032-init-answers-without-a-model-that-is-not-there-in-time.md)** — #102, slow connection / first start / `hasEmbeddings: false` / 60 s native RPC timeout: the model downloads on its own thread, `init` waits `INIT_MODEL_WAIT_SECS` (50 s from its start; 100 s with `modelDir`), then answers by words only; `DOWNLOAD_STALL_SECS` instead of a total limit; a late model is used from the next start only (the add-on refills only at `vecDocs` 0); temporary file per process id; helper update download 45 s.
+
+## ADR-NF-033: The Refill Can Take Only the Emails Without an Embedding
+
+- **[Full ADR](Companion/Decisions/Active/adr-nf-033-the-refill-can-take-only-the-emails-without-an-embedding.md)** — #104, missing embeddings / `docs` > `vecDocs` / refill stopped / first session without the model: `rebuildEmbeddingsBatch` `onlyMissing: true` (emails only, sent without `rebuildEmbeddingsStart`, capability `rebuildOnlyMissingV1`; an older helper ignores it and embeds all) adds `NOT EXISTS` on sqlite-vec's own `messages_vec_rowids`, pinned by a test against sqlite-vec updates; no stored value, index or migration; about 0.2 s to find the gaps among 300,000 emails.
