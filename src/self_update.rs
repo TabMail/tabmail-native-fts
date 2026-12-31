@@ -725,6 +725,14 @@ mod tests {
         names
     }
 
+    /// The helper and its notices as `names_in` lists them: the helper is first on Unix, and second
+    /// on Windows, where its name ends in ".exe" and "-" sorts before ".".
+    fn helper_and_notices() -> Vec<String> {
+        let mut names = vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()];
+        names.sort();
+        names
+    }
+
     /// The apply-update copy goes to one fixed temporary path, so tests that start it run one at a time.
     #[cfg(unix)]
     static LAUNCHER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -758,7 +766,7 @@ mod tests {
         let (exe, started) = installed_helper(&dir);
         assert!(reconcile_notices(&exe, Some(&started)).unwrap());
         assert_eq!(std::fs::read_to_string(notices_in(&dir)).unwrap(), THIRD_PARTY_NOTICES);
-        assert_eq!(names_in(&dir), vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()]);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -770,7 +778,7 @@ mod tests {
         std::fs::write(notices_in(&dir), notices_crediting("0.0.1")).unwrap();
         assert!(reconcile_notices(&exe, Some(&started)).unwrap());
         assert_eq!(std::fs::read_to_string(notices_in(&dir)).unwrap(), THIRD_PARTY_NOTICES);
-        assert_eq!(names_in(&dir), vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()]);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -794,6 +802,9 @@ mod tests {
         // As long as the installed one: only the file's identity tells them apart.
         std::fs::write(&staged, b"the replaced helper!").unwrap();
         assert_eq!(std::fs::metadata(&staged).unwrap().len(), std::fs::metadata(&exe).unwrap().len());
+        // An update comes later. Windows gives two files written at once the same time.
+        let later = started.modified.unwrap() + std::time::Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&staged).unwrap().set_modified(later).unwrap();
         std::fs::rename(&staged, &exe).unwrap();
         std::fs::write(notices_in(&dir), &newer).unwrap();
         assert!(!reconcile_notices(&exe, Some(&started)).unwrap());
@@ -821,7 +832,7 @@ mod tests {
         std::fs::write(&backup, THIRD_PARTY_NOTICES).unwrap();
         assert!(reconcile_notices(&exe, Some(&started)).unwrap());
         assert_eq!(std::fs::read_to_string(notices_in(&dir)).unwrap(), THIRD_PARTY_NOTICES);
-        assert_eq!(names_in(&dir), vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()]);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1040,7 +1051,7 @@ mod tests {
         assert_eq!(std::fs::read(&user_exe).unwrap(), b"newer helper bytes");
         assert_eq!(std::fs::read_to_string(notices_in(&m.user)).unwrap(), notices_crediting("999.0.0"));
         assert_eq!(std::fs::read(m.manifests.join("tabmail_fts.json")).unwrap(), b"existing manifest");
-        assert_eq!(names_in(&m.user), vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()]);
+        assert_eq!(names_in(&m.user), helper_and_notices());
         std::fs::remove_dir_all(&m.dir).unwrap();
     }
 
@@ -1211,9 +1222,7 @@ mod tests {
         assert!(!install_downloaded(&target, &staged, "1.2.3", Apply::Here).unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), staged_bytes);
         assert_eq!(std::fs::read_to_string(notices_in(&dir)).unwrap(), notices_crediting("1.2.3"));
-        let mut expected = vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()];
-        expected.sort();
-        assert_eq!(names_in(&dir), expected);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1228,9 +1237,7 @@ mod tests {
         assert!(install_downloaded(&target, &staged, "1.2.3", Apply::Here).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"old helper");
         assert_eq!(std::fs::read_to_string(notices_in(&dir)).unwrap(), "old notices");
-        let mut expected = vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()];
-        expected.sort();
-        assert_eq!(names_in(&dir), expected);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1277,7 +1284,7 @@ mod tests {
         let staged = fake_helper(&dir, "staged", &format!("printf '{}'", notices_crediting("1.2.3").replace('\n', "\\n")));
         assert!(install_downloaded(&target, &staged, "1.2.3", Apply::Here).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"old helper");
-        assert_eq!(names_in(&dir), vec![install_paths::exe_file_name().to_string(), config::update::NOTICES_FILE_NAME.to_string()]);
+        assert_eq!(names_in(&dir), helper_and_notices());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
