@@ -29,6 +29,8 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.waits import wait_s
+
 
 def _send_message(proc, message):
     encoded = json.dumps(message).encode("utf-8")
@@ -211,7 +213,7 @@ class TestRustHelperProcess(unittest.TestCase):
             except Exception:
                 pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=wait_s(5))
             except Exception:
                 proc.kill()
 
@@ -276,7 +278,7 @@ class TestRustHelperProcess(unittest.TestCase):
             except Exception:
                 pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=wait_s(5))
             except Exception:
                 proc.kill()
 
@@ -334,7 +336,7 @@ class TestRustHelperProcess(unittest.TestCase):
             except Exception:
                 pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=wait_s(5))
             except Exception:
                 proc.kill()
 
@@ -380,7 +382,7 @@ class TestRustHelperProcess(unittest.TestCase):
             except Exception:
                 pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=wait_s(5))
             except Exception:
                 proc.kill()
 
@@ -448,7 +450,7 @@ class TestRustHelperProcess(unittest.TestCase):
         except Exception:
             pass
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=wait_s(5))
         except Exception:
             proc.kill()
             proc.wait()
@@ -767,7 +769,7 @@ class TestRustHelperProcess(unittest.TestCase):
             except Exception:
                 pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=wait_s(5))
             except Exception:
                 proc.kill()
 

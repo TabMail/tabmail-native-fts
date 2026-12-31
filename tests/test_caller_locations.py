@@ -34,6 +34,7 @@ from pathlib import Path
 
 from tests.test_profile_path_cleanup import ADDON_ID, _profiles_dir
 from tests.test_rust_process_parity import _read_message, _send_message
+from tests.waits import wait_s
 
 MODEL_FILES = ("model.safetensors", "tokenizer.json", "config.json")
 REAL_MODEL_DIR = Path.home() / ".tabmail" / "models" / "all-MiniLM-L6-v2"
@@ -41,7 +42,7 @@ DAY_MS = 24 * 60 * 60 * 1000
 # flexi_logger's name for the live file (rotated ones get numbers).
 LIVE_LOG = "fts_helper.log_rCURRENT.log"
 # A session that has not finished by then is stuck (a read of a FIFO blocks).
-SESSION_DEADLINE_S = 60
+SESSION_DEADLINE_S = wait_s(60)
 # Rows in a memory too large for one memoryTrim request (20 s budget) to finish.
 # A fast Mac removed 400,000 in 19.3 s; this keeps a threefold margin.
 LARGE_MEMORY_ROWS = 1_200_000
@@ -291,7 +292,7 @@ class TestCallerLocations(unittest.TestCase):
         for args in (["--log-level", "verbose"], ["--log-level"], ["--log-level=off"]):
             proc = self._spawn(args)
             proc.stdin.close()
-            self.assertNotEqual(proc.wait(timeout=30), 0, args)
+            self.assertNotEqual(proc.wait(timeout=wait_s(30)), 0, args)
             proc.stdout.close()
         self.assertEqual(_tree_hashes(self.home), before)
 
@@ -672,7 +673,7 @@ class TestCallerLocations(unittest.TestCase):
         for args in (["--log-dir", "logs"], [f"--log-dir={self.caller / 'logs'}"], ["--log-dir", str(blocker / "logs")]):
             proc = self._spawn(args)
             proc.stdin.close()
-            self.assertNotEqual(proc.wait(timeout=30), 0, args)
+            self.assertNotEqual(proc.wait(timeout=wait_s(30)), 0, args)
             proc.stdout.close()
         # Refused before logging starts, and a log folder that can't be made
         # is fatal: nothing written to the default log folder.

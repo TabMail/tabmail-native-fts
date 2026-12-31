@@ -2746,21 +2746,18 @@ pub(crate) mod tests {
         0
     }
 
-    /// The embedding model from its usual folder (not downloaded here); without it, a test that
-    /// needs it is skipped.
-    pub(crate) fn embedding_engine() -> Option<EmbeddingEngine> {
+    /// The embedding model from its usual folder (not downloaded here). Without it a test that needs
+    /// it fails: skipped by a plain return, it would count as passed.
+    pub(crate) fn embedding_engine() -> EmbeddingEngine {
         let model = crate::embeddings::download::model_dir(None).unwrap();
-        let engine = EmbeddingEngine::load(&model).ok();
-        if engine.is_none() {
-            eprintln!("skipped: no embedding model in {}", model.display());
-        }
-        engine
+        EmbeddingEngine::load(&model)
+            .unwrap_or_else(|e| panic!("this test needs the embedding model in {} (see Testing in README.md): {e:?}", model.display()))
     }
 
     /// A match found by meaning alone (no keyword in it) is cut to the preview asked for too.
     #[test]
     fn memory_search_cuts_a_match_by_meaning_to_the_preview_asked_for() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("meaning-preview");
         let content = "Here is the vacation itinerary";
         let row = serde_json::json!({ "memId": "found", "role": "session", "sessionId": "persistent_chat",
@@ -2782,7 +2779,7 @@ pub(crate) mod tests {
     /// can't exclude it, so the search answers by keyword. Issue #21.
     #[test]
     fn memory_search_excluding_a_word_returns_none_of_it() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("not");
         let now = chrono::Utc::now().timestamp_millis();
         let row = |id: &str, content: &str, turn: i64| serde_json::json!({ "memId": id, "role": "session",
@@ -2917,7 +2914,7 @@ pub(crate) mod tests {
     /// label alone included; one found by meaning alone has none.
     #[test]
     fn memory_search_matches_only_the_text_with_the_model() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("text-only-hybrid");
         memory_index_batch(&mut conn, &labelled_rows(), Some(&engine)).unwrap();
         let by_word = |q: &str, ids: Value| -> Vec<String> {
@@ -2938,7 +2935,7 @@ pub(crate) mod tests {
     /// a result, ADR-NF-020), and a query that keeps a NOT still answers without it.
     #[test]
     fn memory_search_finds_the_ids_of_a_searched_value_with_the_model() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("search-ids-hybrid");
         let now = chrono::Utc::now().timestamp_millis();
         let row = |id: &str, content: &str, turn: i64| serde_json::json!({ "memId": id, "role": "session",
@@ -2969,7 +2966,7 @@ pub(crate) mod tests {
     /// dates or without: a search without them could give that other exchange the same way.
     #[test]
     fn memory_search_answers_from_the_memory_as_it_began() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("search-snapshot");
         let synonyms = SynonymLookup::new();
         let now = chrono::Utc::now().timestamp_millis();
@@ -3030,7 +3027,7 @@ pub(crate) mod tests {
     /// without dates: the vector candidates are filtered by either bound on its own.
     #[test]
     fn memory_search_with_one_date_scores_a_match_by_meaning_as_without() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("one-date-meaning");
         let now = chrono::Utc::now().timestamp_millis();
         let row = serde_json::json!({ "memId": "found", "role": "session", "sessionId": "persistent_chat",
@@ -3051,7 +3048,7 @@ pub(crate) mod tests {
     /// searches, by meaning.
     #[test]
     fn hybrid_memory_search_reads_any_query_text_as_text() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("hybrid-any-text");
         let row = serde_json::json!({ "memId": "turn:1", "role": "session", "sessionId": "persistent_chat",
             "content": "the budget plan for the meeting", "dateMs": chrono::Utc::now().timestamp_millis(), "turnIndex": 0 });
@@ -3098,7 +3095,7 @@ pub(crate) mod tests {
     /// found: the search stays hybrid.
     #[test]
     fn memory_search_with_a_large_limit_finds_a_match_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("large-limit");
         let row = serde_json::json!({ "memId": "found", "role": "session", "sessionId": "persistent_chat",
             "content": "Here is the vacation itinerary", "dateMs": chrono::Utc::now().timestamp_millis(), "turnIndex": 0 });
@@ -3119,7 +3116,7 @@ pub(crate) mod tests {
     /// entries lie outside them (more than the vector candidates it asks for) (#26).
     #[test]
     fn memory_search_finds_a_match_by_meaning_past_nearer_entries_outside_the_dates() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("past-nearer");
         let day = 86_400_000;
         let start = chrono::Utc::now().timestamp_millis() - 30 * day;
@@ -3571,7 +3568,7 @@ pub(crate) mod tests {
     /// as it does with no vectors at all: every keyword match within the dates, however weak.
     #[test]
     fn memory_search_with_no_vector_within_the_dates_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("no-vector-within");
         let day = 86_400_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -3597,7 +3594,7 @@ pub(crate) mod tests {
     /// most entries scores about 0 by keyword, and a one-word query's vector scores are weak (#28).
     #[test]
     fn memory_search_whose_merge_keeps_nothing_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("merge-keeps-nothing");
         let hour = 3_600_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -3635,7 +3632,7 @@ pub(crate) mod tests {
     /// found by meaning alone, without the words, is among the results.
     #[test]
     fn memory_search_whose_merge_keeps_results_answers_by_meaning_too() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("merge-keeps-results");
         let now = chrono::Utc::now().timestamp_millis();
         let turn = |i: i64, content: &str| serde_json::json!({ "memId": format!("turn:{i}"), "role": "session",
@@ -3673,7 +3670,7 @@ pub(crate) mod tests {
     /// even when the weaker ones are newer: candidates are taken by rank, then date (#51).
     #[test]
     fn memory_search_keeps_the_best_keyword_match_over_newer_weaker_ones_at_a_small_limit() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("best-over-newer");
         let now = chrono::Utc::now().timestamp_millis();
         let hour = 3_600_000;
@@ -3699,7 +3696,7 @@ pub(crate) mod tests {
     /// a search for either returned 1 (#51).
     #[test]
     fn memory_search_returns_every_keyword_match_of_a_word_in_most_entries() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("common-word");
         let day = 86_400_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -3736,7 +3733,7 @@ pub(crate) mod tests {
     /// entry without the words is near it by meaning (#51; until then only that one was returned).
     #[test]
     fn memory_search_ranks_keyword_matches_scoring_about_0_after_a_match_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("merge-keeps-one");
         let now = chrono::Utc::now().timestamp_millis();
         let query = "plan the vacation itinerary";
@@ -3761,7 +3758,7 @@ pub(crate) mod tests {
     /// order they were written in, and the limit keeps the newest of them.
     #[test]
     fn memory_search_puts_equal_matches_newer_first() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("equal-newer-first");
         let hour = 3_600_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -3785,7 +3782,7 @@ pub(crate) mod tests {
     /// Memory search puts the best match first, before a newer weaker one (it has no date sort).
     #[test]
     fn memory_search_puts_the_best_match_before_a_newer_weaker_one() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("best-before-newer");
         let hour = 3_600_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -3855,7 +3852,7 @@ pub(crate) mod tests {
             serde_json::json!({ "memId": format!("turn:{i}"), "role": "session", "content": content, "sessionId": "persistent_chat", "turnIndex": i, "dateMs": now - i })
         }).collect();
         let engine = embedding_engine();
-        memory_index_batch(&mut conn, &rows, engine.as_ref()).unwrap();
+        memory_index_batch(&mut conn, &rows, Some(&engine)).unwrap();
         let marked = memory_search_fts_candidates(&conn, "budget", None, None, 100, SnippetMarks::Controls).unwrap();
         let plain = memory_search_fts_candidates(&conn, "budget", None, None, 100, SnippetMarks::Brackets).unwrap();
         assert_eq!(marked.len(), 4);
@@ -3863,12 +3860,6 @@ pub(crate) mod tests {
             assert!(m.snippet.contains("\u{1}budget\u{2}") && !m.snippet.contains("[budget]"), "{:?}", m.snippet);
             assert_eq!(m.snippet.replace('\u{1}', "[").replace('\u{2}', "]"), p.snippet);
         }
-        let Some(engine) = engine else {
-            println!("memory_hybrid_search_marks_matches_with_controls_only_when_asked: model not loaded, hybrid search skipped");
-            drop(conn);
-            let _ = std::fs::remove_dir_all(dir);
-            return;
-        };
         let search = |params: Value| -> Vec<String> {
             memory_search(&conn, "budget", &params, &SynonymLookup::new(), Some(&engine)).unwrap()
                 .iter().filter_map(|r| r["snippet"].as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect()
@@ -3951,7 +3942,7 @@ pub(crate) mod tests {
     /// return the row's entries too.
     #[test]
     fn hybrid_and_meaning_only_results_return_the_rows_entries() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (dir, mut conn) = temp_memory_db("privacy-values-hybrid");
         let now = chrono::Utc::now().timestamp_millis();
         let row = privacy_row("found", "Here is the vacation itinerary, booking [CODE_jeb8351j14]", now, 0, Some(entries(&["jeb8351j14"])));

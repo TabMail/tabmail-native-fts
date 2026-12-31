@@ -32,6 +32,8 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests.waits import wait_s
+
 
 def _send_message(proc, message):
     encoded = json.dumps(message).encode("utf-8")
@@ -124,7 +126,7 @@ class TestRustUpdateRequest(unittest.TestCase):
         if self.httpd:
             self.httpd.shutdown()
         if self.http_thread:
-            self.http_thread.join(timeout=2)
+            self.http_thread.join(timeout=wait_s(2))
         shutil.rmtree(self.work_dir, ignore_errors=True)
 
     def _start_server(self):
@@ -189,7 +191,7 @@ class TestRustUpdateRequest(unittest.TestCase):
 
             # Host should exit shortly after responding (TB reconnect model)
             proc.stdin.close()
-            proc.wait(timeout=5)
+            proc.wait(timeout=wait_s(5))
             self.assertEqual(proc.returncode, 0)
 
         finally:

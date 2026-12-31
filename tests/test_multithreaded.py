@@ -36,6 +36,8 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.waits import wait_s
+
 
 def _send_message(proc, message):
     encoded = json.dumps(message).encode("utf-8")
@@ -65,7 +67,7 @@ def _frames(proc):
     return frames
 
 
-def _read_message(proc, timeout_seconds=120):
+def _read_message(proc, timeout_seconds=wait_s(120)):
     """Read a native messaging response. Raises on timeout or EOF."""
     frames = _frames(proc)
     try:
@@ -78,7 +80,7 @@ def _read_message(proc, timeout_seconds=120):
     return json.loads(message_bytes.decode("utf-8"))
 
 
-def _read_all_responses(proc, expected_count, timeout_seconds=60):
+def _read_all_responses(proc, expected_count, timeout_seconds=wait_s(60)):
     """Read multiple responses (possibly out of order). Returns dict keyed by id."""
     responses = {}
     deadline = time.time() + timeout_seconds
@@ -168,10 +170,10 @@ class TestMultiThreadedDispatch(unittest.TestCase):
         except Exception:
             pass
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=wait_s(10))
         except Exception:
             proc.kill()
-            proc.wait(timeout=10)
+            proc.wait(timeout=wait_s(10))
         try:
             proc.stdout.close()
         except Exception:
@@ -308,7 +310,7 @@ class TestMultiThreadedDispatch(unittest.TestCase):
             _send_message(proc, {"id": "c-r3", "method": "debugSample", "params": {}})
 
             # Collect all 4 responses (may arrive out of order in multi-threaded mode)
-            responses = _read_all_responses(proc, expected_count=4, timeout_seconds=30)
+            responses = _read_all_responses(proc, expected_count=4, timeout_seconds=wait_s(30))
 
             # Verify all responses are present and successful
             self.assertIn("c-w1", responses, "Missing indexBatch response")
@@ -757,7 +759,7 @@ class TestMultiThreadedDispatch(unittest.TestCase):
                     answered.append(_read_message(proc))
                 except EOFError:
                     break
-            self.assertEqual(proc.wait(timeout=120), 0)
+            self.assertEqual(proc.wait(timeout=wait_s(120)), 0)
         finally:
             self._stop_process(proc)
         self.assertEqual(sorted(reply["id"] for reply in answered), queued)
@@ -824,7 +826,7 @@ class TestMultiThreadedDispatch(unittest.TestCase):
             # Reader
             _send_message(proc, {"id": "gamma", "method": "stats", "params": {}})
 
-            responses = _read_all_responses(proc, expected_count=3, timeout_seconds=15)
+            responses = _read_all_responses(proc, expected_count=3, timeout_seconds=wait_s(15))
 
             self.assertIn("alpha", responses)
             self.assertIn("beta", responses)
@@ -1014,7 +1016,7 @@ class TestMultiThreadedDispatch(unittest.TestCase):
         proc = self._start_process()
         try:
             self._hello_and_init(proc)
-            deadline = time.time() + 30
+            deadline = time.time() + wait_s(30)
             while "attachmentNames" not in shard_columns():
                 self.assertLess(time.time(), deadline, "idle writer never converted the shard")
                 time.sleep(0.1)

@@ -25,6 +25,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_rust_process_parity import _read_message, _send_message
+from tests.waits import wait_s
 
 ADDON_ID = "thunderbird@tabmail.ai"
 
@@ -86,7 +87,7 @@ class TestProfilePathCleanup(unittest.TestCase):
             return results[0] if not requests else results
         finally:
             proc.stdin.close()
-            proc.wait(timeout=30)
+            proc.wait(timeout=wait_s(30))
             proc.stdout.close()
 
     def _link_models(self):
@@ -180,7 +181,7 @@ class TestProfilePathCleanup(unittest.TestCase):
             return responses
         finally:
             proc.stdin.close()
-            proc.wait(timeout=30)
+            proc.wait(timeout=wait_s(30))
             proc.stdout.close()
 
     def _indexes_under_home(self):
