@@ -3747,6 +3747,8 @@ mod tests {
         }
         drop(email);
         drop(memory);
+        // Windows deletes no file that is still open.
+        drop((reader_email, reader_memory));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
