@@ -2172,18 +2172,32 @@ mod tests {
 
         cut_short(&mut memory, &memory_db, &mut idle.memory_trim, "memoryTrim", serde_json::json!({ "maxBytes": limit }));
         assert_eq!(idle.memory_trim.pending, Some(limit));
+        let mut email = Connection::open_in_memory().unwrap();
+        let mut left = memory_db::memory_db_count(&memory).unwrap();
+        // On a busy machine a step's time can be over before it removes a row (here: no time at all).
+        idle.memory_trim.budget = std::time::Duration::ZERO;
+        assert!(idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory), "a step out of time leaves the trim to the next");
+        assert_eq!(memory_db::memory_db_count(&memory).unwrap(), left);
         // One idle step has the trim's own budget (here 1 ms), not more: the writer looks for
         // requests between steps, so a step must never run the whole trim.
-        let mut email = Connection::open_in_memory().unwrap();
-        let count = memory_db::memory_db_count(&memory).unwrap();
-        assert!(idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory), "more is left after one step");
-        assert!(memory_db::memory_used_bytes(&memory).unwrap() > limit, "one step must not run the whole trim");
-        assert!(memory_db::memory_db_count(&memory).unwrap() < count, "a step removes rows");
-        let mut steps = 1;
-        while idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory) {
+        idle.memory_trim.budget = std::time::Duration::from_millis(1);
+        let (mut steps, mut removing_steps) = (0, 0);
+        loop {
+            let more = idle.step(&mut email, Path::new(NO_EMAIL_FILE), &mut memory);
+            let now = memory_db::memory_db_count(&memory).unwrap();
+            removing_steps += i32::from(now < left);
+            left = now;
             steps += 1;
+            if steps == 1 {
+                assert!(more, "more is left after one step");
+                assert!(memory_db::memory_used_bytes(&memory).unwrap() > limit, "one step must not run the whole trim");
+            }
+            if !more {
+                break;
+            }
             assert!(steps < 100_000, "the idle writer must finish the trim and stop");
         }
+        assert!(removing_steps > 1, "the steps share the trim: {removing_steps} of {steps} removed rows");
 
         assert!(memory_db::memory_used_bytes(&memory).unwrap() <= limit);
         assert_eq!(idle.memory_trim.pending, None);

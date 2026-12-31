@@ -104,6 +104,13 @@ python3 tests/run_tests.py update
 python3 tests/run_tests.py -v
 ```
 
+On a very busy machine the helper can need longer than these tests wait for it:
+`TABMAIL_TEST_WAIT_SCALE=10` makes every wait ten times as long.
+
+The helper's own tests run with `cargo test --release`. The ones that search by meaning need the
+embedding model in `~/.tabmail/models/all-MiniLM-L6-v2` and fail without it. The helper downloads it
+there when it's first used.
+
 ## Third-party notices
 
 `THIRD_PARTY_NOTICES.txt` is generated from `Cargo.lock` by

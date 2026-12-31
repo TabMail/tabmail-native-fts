@@ -5292,7 +5292,7 @@ pub(crate) mod tests {
     /// scope-like word (`nobody: cares`, an empty column filter) still searches, by meaning.
     #[test]
     fn hybrid_search_reads_any_query_text_as_text() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("any-text");
         let now = chrono::Utc::now().timestamp_millis();
         let row = email_row("acc:/:one", "Budget plan meeting", "the call about the invoice", now);
@@ -5397,7 +5397,7 @@ pub(crate) mod tests {
     /// one among the field's matches however many nearer messages lie outside the field (#26).
     #[test]
     fn search_finds_a_match_by_meaning_past_nearer_messages_outside_the_dates_or_the_field() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("past-nearer");
         let day = 86_400_000;
         let start = chrono::Utc::now().timestamp_millis() - 30 * day;
@@ -5439,7 +5439,7 @@ pub(crate) mod tests {
     /// message means can't exclude it, so the search answers by keyword. Issue #21.
     #[test]
     fn search_excluding_a_sender_or_a_word_returns_none_of_it() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("not");
         let now = chrono::Utc::now().timestamp_millis();
         let row = |id: &str, from: &str, subject: &str, body: &str| {
@@ -5477,7 +5477,7 @@ pub(crate) mod tests {
     /// has no field (`subject:launch OR plan the vacation itinerary`). Issue #21.
     #[test]
     fn search_with_an_or_finds_by_meaning_within_what_each_alternative_allows() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("or");
         let now = chrono::Utc::now().timestamp_millis();
         let row = |id: &str, from: &str, subject: &str, body: &str| {
@@ -5510,7 +5510,7 @@ pub(crate) mod tests {
     /// found: the search stays hybrid. With a field, a match by meaning outside the field is left out.
     #[test]
     fn search_with_a_large_limit_finds_a_match_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("large-limit");
         let now = chrono::Utc::now().timestamp_millis();
         let found = email_row("acc:/:found", "Vacation", "Here is the vacation itinerary", now);
@@ -5538,7 +5538,7 @@ pub(crate) mod tests {
     /// before or after them, either bound alone keeping those on its side.
     #[test]
     fn search_with_dates_keeps_the_matches_within_them() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("dates");
         let day = 86_400_000;
         let start = chrono::Utc::now().timestamp_millis() - 30 * day;
@@ -5613,7 +5613,7 @@ pub(crate) mod tests {
     /// dates or without: a search without them could give that other message the same way.
     #[test]
     fn search_answers_from_the_archive_as_it_began() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, path, mut conn, mut known_years) = temp_email_db("snapshot");
         let synonyms = SynonymLookup::new();
         let now = chrono::Utc::now().timestamp_millis();
@@ -5789,7 +5789,7 @@ pub(crate) mod tests {
     /// only (the error is logged), within its dates and field, and the next search is answered.
     #[test]
     fn search_whose_vector_leg_fails_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("vector-fails");
         let day = 86_400_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -5868,7 +5868,7 @@ pub(crate) mod tests {
     /// does with no vectors at all: every keyword match within the dates, however weak.
     #[test]
     fn search_with_no_vector_within_the_dates_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("no-vector-within");
         let day = 86_400_000;
         let now = chrono::Utc::now().timestamp_millis();
@@ -5903,7 +5903,7 @@ pub(crate) mod tests {
     /// are weak, so every merged score fell under MIN_SCORE and the search returned nothing (#28).
     #[test]
     fn search_whose_merge_keeps_nothing_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("merge-keeps-nothing");
         let hour = 3_600_000;
         // One year shard: the 30 equal matches score equal by keyword.
@@ -5943,7 +5943,7 @@ pub(crate) mod tests {
     /// meaning alone, without the words, is among the results.
     #[test]
     fn search_whose_merge_keeps_results_answers_by_meaning_too() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("merge-keeps-results");
         let now = chrono::Utc::now().timestamp_millis();
         let rows = vec![
@@ -5978,7 +5978,7 @@ pub(crate) mod tests {
     /// is a result too, though its vector alone could not keep it (#51).
     #[test]
     fn search_returns_a_keyword_match_that_scores_0() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("keyword-scores-0");
         let q = "quasarmarker";
         let row = email_row("acc:/:quasarmarker", "Penguin", "The penguin walks across the ice and eats fish.", mid_year_ms());
@@ -6009,7 +6009,7 @@ pub(crate) mod tests {
     /// and the one or two messages it stands out in by meaning were the whole answer (#51).
     #[test]
     fn search_returns_every_keyword_match_of_a_word_in_most_messages() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("common-word");
         let day = 86_400_000;
         // One year shard: each word is in every message of it.
@@ -6047,7 +6047,7 @@ pub(crate) mod tests {
     /// message without the words is near it by meaning (#51; until then only that one was returned).
     #[test]
     fn search_ranks_keyword_matches_scoring_about_0_after_a_match_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("merge-keeps-one");
         let now = chrono::Utc::now().timestamp_millis();
         let query = "plan the vacation itinerary";
@@ -6237,9 +6237,9 @@ pub(crate) mod tests {
         };
         let mut rows: Vec<Value> = (0..30).map(alice).collect();
         rows.extend((0..10).map(|i| email_from(&format!("acc:/:bob-{i}"), "bob@example.com", &format!("Notes {i}"), mid - i * day - day / 2)));
-        index_batch(&mut conn, &rows, engine.as_ref(), &mut known_years).unwrap();
+        index_batch(&mut conn, &rows, Some(&engine), &mut known_years).unwrap();
         let ids = |names: &[&str]| -> Vec<String> { names.iter().map(|n| format!("acc:/:{n}")).collect() };
-        for engine in [None, engine.as_ref()] {
+        for engine in [None, Some(&engine)] {
             let search_by = |q: &str, sort: &str, limit: i64| {
                 let params = serde_json::json!({ "ignoreDate": true, "limit": limit, "sort": sort });
                 result_ids(&search(&conn, q, &params, &SynonymLookup::new(), engine, &known_years).unwrap())
@@ -6260,7 +6260,7 @@ pub(crate) mod tests {
     /// the newest (oldest) match is first although many matches score better.
     #[test]
     fn a_date_sorted_search_finds_the_newest_and_oldest_match() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("date-sorted");
         let mid = mid_year_ms();
         let day = 86_400_000;
@@ -6290,7 +6290,7 @@ pub(crate) mod tests {
     /// A match by meaning alone sorts by its own date.
     #[test]
     fn a_date_sorted_search_orders_a_match_by_meaning_by_its_date() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("meaning-by-date");
         let mid = mid_year_ms();
         let rows = vec![
@@ -6314,7 +6314,7 @@ pub(crate) mod tests {
     /// they were written in, and the limit keeps the newest of them.
     #[test]
     fn a_hybrid_search_puts_equal_matches_newer_first() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("equal-newer-first");
         let mid = mid_year_ms();
         let hour = 3_600_000;
@@ -6340,7 +6340,7 @@ pub(crate) mod tests {
     /// One vector keeps the search hybrid (an index part way through its embedding rebuild).
     #[test]
     fn a_date_sort_reads_4096_keyword_candidates() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         for (sort, weak_date) in [("date_desc", now + 1000), ("date_asc", now - 4095 * 1000)] {
             let (profile, _path, mut conn, mut known_years) = temp_email_db(&format!("pool-keyword-{sort}"));
@@ -6369,7 +6369,7 @@ pub(crate) mod tests {
     /// although it is the farthest.
     #[test]
     fn a_date_sort_reads_4096_vector_candidates() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let q = "plan the vacation itinerary";
         let body = "plan the vacation itinerary for the team";
@@ -6437,7 +6437,7 @@ pub(crate) mod tests {
     /// Emails indexed before the model was there, then new ones with it: only the first get embedded.
     #[test]
     fn emails_indexed_without_the_model_are_filled_in() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-first-start");
         index_batch(&mut conn, &plain_rows(0..12), None, &mut known_years).unwrap();
         index_batch(&mut conn, &plain_rows(12..15), Some(&engine), &mut known_years).unwrap();
@@ -6461,7 +6461,7 @@ pub(crate) mod tests {
     /// A refill that was stopped: the emails it had done keep their vectors, the others get theirs.
     #[test]
     fn a_stopped_refill_is_filled_in_without_starting_over() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-stopped");
         index_batch(&mut conn, &plain_rows(0..12), Some(&engine), &mut known_years).unwrap();
         let full = stored_vectors(&conn);
@@ -6485,7 +6485,7 @@ pub(crate) mod tests {
     /// ones after it are done and the walk ends. New mail that comes in between has its own vector and is not taken again.
     #[test]
     fn an_email_that_cannot_be_embedded_does_not_hold_the_walk() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("fill-failing");
         index_batch(&mut conn, &plain_rows(0..9), None, &mut known_years).unwrap();
         let year: i32 = conn.query_row("SELECT shardYear FROM message_meta WHERE rowid = 3", [], |r| r.get(0)).unwrap();
@@ -6555,7 +6555,7 @@ pub(crate) mod tests {
     /// only, which orders every match.
     #[test]
     fn a_date_sorted_search_is_exact_past_the_keyword_pool() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         for (sort, weak_date) in [("date_desc", now + 1000), ("date_asc", now - 5000 * 1000)] {
             let (profile, _path, mut conn, mut known_years) = temp_email_db(&format!("past-keyword-pool-{sort}"));
@@ -6587,7 +6587,7 @@ pub(crate) mod tests {
     /// the same when the dates narrow to it alone.
     #[test]
     fn a_date_sorted_search_is_exact_past_the_vector_pool() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let q = "plan the vacation itinerary";
         let embed = |subject: &str, body: &str| f32_vec_to_blob(&engine.embed(&crate::embeddings::text_prep::prepare_email_text(subject, "sender@example.com", "", body)).unwrap());
@@ -6624,7 +6624,7 @@ pub(crate) mod tests {
     /// found by keyword, with the score it has when the dates hold only that date.
     #[test]
     fn a_date_window_holds_every_match_at_its_edge_date() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let edge = mid_year_ms();
         for (sort, step) in [("date_desc", 1000), ("date_asc", -1000)] {
             let (profile, _path, mut conn, mut known_years) = temp_email_db(&format!("edge-date-{sort}"));
@@ -6671,7 +6671,7 @@ pub(crate) mod tests {
     /// score as when the dates hold only it.
     #[test]
     fn a_date_sorted_search_scores_a_weak_meaning_past_the_vector_pool() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let query = engine.embed("budget").unwrap();
         let away = engine.embed("rain tomorrow").unwrap();
@@ -6717,7 +6717,7 @@ pub(crate) mod tests {
     /// fails, it answers by keyword.
     #[test]
     fn a_date_sorted_search_is_exact_past_a_pool_of_weak_matches_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let query = engine.embed("budget").unwrap();
         let away = engine.embed("rain tomorrow").unwrap();
@@ -6760,7 +6760,7 @@ pub(crate) mod tests {
     /// More matches by meaning than the pool at one date: the search answers.
     #[test]
     fn a_date_sort_with_a_pool_of_matches_at_one_date_answers() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("pool-at-one-date");
         let rows: Vec<Value> = (0..4100).map(|i| email_row(&format!("acc:/:same-{i}"), "Weather", "rain tomorrow", now)).collect();
@@ -6780,7 +6780,7 @@ pub(crate) mod tests {
     /// search sorts a pool of them, and answers, after the older matches in `date_asc`.
     #[test]
     fn a_date_sort_with_a_pool_of_keyword_matches_at_one_date_answers() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("keyword-pool-at-one-date");
         let mut rows: Vec<Value> = (0..4100).map(|i| email_row(&format!("acc:/:same-{i}"), "Budget", "budget", now)).collect();
@@ -6814,7 +6814,7 @@ pub(crate) mod tests {
     /// reading the vectors twice however many match.
     #[test]
     fn a_date_sort_reads_the_vectors_a_bounded_number_of_times_however_many_match_by_meaning() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let query = engine.embed("budget").unwrap();
         let away = engine.embed("rain tomorrow").unwrap();
@@ -6853,7 +6853,7 @@ pub(crate) mod tests {
     /// (oldest) of them, none outside the field however near.
     #[test]
     fn a_field_scoped_date_sort_past_a_pool_of_matches_by_meaning_answers_only_the_field() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let q = "subject:weather rain";
         let query = engine.embed(q).unwrap();
@@ -6878,7 +6878,7 @@ pub(crate) mod tests {
     /// A date sort from the last instant or to the first answers nothing outside its dates.
     #[test]
     fn a_date_sort_at_the_ends_of_time_answers_nothing_outside_its_dates() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("ends-of-time");
         let rows: Vec<Value> = (0..5).map(|i| email_row(&format!("acc:/:budget-{i}"), "Budget", "budget", now - i * 1000)).collect();
@@ -6908,7 +6908,7 @@ pub(crate) mod tests {
     /// keyword only, scores and all, as a relevance search does.
     #[test]
     fn a_field_scoped_date_sort_with_no_vector_in_the_field_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("no-vector-in-field");
         let mut rows: Vec<Value> = (0..5000).map(|i| email_row(&format!("acc:/:budget-{i}"), "Budget", "notes", now - i * 1000)).collect();
@@ -6934,7 +6934,7 @@ pub(crate) mod tests {
     /// (one outside), answers by keyword only, scores and all, as a relevance search does.
     #[test]
     fn a_date_sort_stopping_before_the_end_with_no_vector_within_the_dates_answers_by_keyword() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let now = mid_year_ms();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("no-vector-early-stop");
         let mut rows: Vec<Value> = (0..5000).map(|i| email_row(&format!("acc:/:budget-{i}"), "Budget", "budget budget", now - i * 1000)).collect();
@@ -6959,7 +6959,7 @@ pub(crate) mod tests {
     /// an empty answer), ends its read transaction, and the next search is answered.
     #[test]
     fn a_search_whose_date_lookup_fails_fails_and_the_next_is_answered() {
-        let Some(engine) = embedding_engine() else { return };
+        let engine = embedding_engine();
         let (profile, _path, mut conn, mut known_years) = temp_email_db("dates-fail");
         index_batch(&mut conn, &[email_row("acc:/:found", "Vacation", "Here is the vacation itinerary", mid_year_ms())], Some(&engine), &mut known_years).unwrap();
         let (_memory_path, mut memory) = crate::fts::memory_db::open_or_create_memory_db(&profile).unwrap();
@@ -7327,22 +7327,18 @@ pub(crate) mod tests {
     fn search_marks_matches_with_controls_only_when_asked() {
         let (profile, _path, mut conn, mut known_years) = temp_email_db("marks");
         let now = chrono::Utc::now().timestamp_millis();
-        let engine = crate::fts::memory_db::tests::embedding_engine();
+        let engine = embedding_engine();
         let rows = [
             email_row("acc:/:one", "[Draft] budget", "the [quarterly] budget review", now),
             email_row("acc:/:two", "Lunch", "the budget for lunch", now - 1_000),
         ];
-        index_batch(&mut conn, &rows, engine.as_ref(), &mut known_years).unwrap();
+        index_batch(&mut conn, &rows, Some(&engine), &mut known_years).unwrap();
         let snippets = |params: Value, engine: Option<&EmbeddingEngine>| -> Vec<String> {
             let results = search(&conn, "budget", &params, &SynonymLookup::new(), engine, &known_years).unwrap();
             assert_eq!(results.len(), 2, "{params}");
             results.iter().map(|r| r["snippet"].as_str().unwrap().to_string()).collect()
         };
-        let mut engines = vec![None];
-        if engine.is_some() {
-            engines.push(engine.as_ref());
-        }
-        for engine in engines {
+        for engine in [None, Some(&engine)] {
             for sort in ["relevance", "date_desc", "date_asc"] {
                 let plain = snippets(serde_json::json!({ "ignoreDate": true, "sort": sort }), engine);
                 let marked = snippets(serde_json::json!({ "ignoreDate": true, "sort": sort, "marks": true }), engine);

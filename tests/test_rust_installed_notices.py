@@ -36,11 +36,13 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests.waits import wait_s
+
 REPO = Path(__file__).resolve().parent.parent
 REPO_NOTICES = REPO / "THIRD_PARTY_NOTICES.txt"
 NOTICES_NAME = "fts_helper-THIRD_PARTY_NOTICES.txt"
 EXE_NAME = "fts_helper.exe" if os.name == "nt" else "fts_helper"
-SESSION_DEADLINE_S = 60
+SESSION_DEADLINE_S = wait_s(60)
 MODEL_FILES = ("model.safetensors", "tokenizer.json", "config.json")
 UPDATE_PLATFORM = "test-platform"
 VERSION = re.search(r'^version = "([^"]+)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)

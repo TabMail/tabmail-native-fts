@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.waits import wait_s
+
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts" / "install.sh"
@@ -182,7 +184,7 @@ class TestInstallSh(unittest.TestCase):
 
     def release_held(self, hold, process):
         Path(f"{hold}.go").touch()
-        output, _ = process.communicate(timeout=60)
+        output, _ = process.communicate(timeout=wait_s(60))
         self.assertEqual(process.returncode, 0, output)
 
     def requested(self):
